@@ -1,0 +1,303 @@
+import Foundation
+
+/// Something about the printer worth reporting. The service turns these into pushes.
+public struct PrinterEvent: Codable, Sendable, Equatable {
+    /// Unique per event: names its snapshot (`/v1/snapshot.jpg?event=<id>`).
+    public var id: String = UUID().uuidString.lowercased()
+    public var kind: Kind
+    public var at: Date
+    public var jobName: String?
+    public var layer: Int?
+    public var totalLayers: Int?
+    /// Why it paused or failed, or the HMS warning text.
+    public var detail: String?
+    /// For `.hmsWarning`: the code, e.g. "0700_2000_0002_0001".
+    public var code: String?
+    /// The printer's id for the print run (`task_id`). An alert's buttons send it back, so a
+    /// Stop from an old alert can't stop a newer print.
+    public var taskID: String?
+
+    public init(id: String = UUID().uuidString.lowercased(), kind: Kind, at: Date, jobName: String? = nil,
+                layer: Int? = nil, totalLayers: Int? = nil, detail: String? = nil, code: String? = nil,
+                taskID: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.at = at
+        self.jobName = jobName
+        self.layer = layer
+        self.totalLayers = totalLayers
+        self.detail = detail
+        self.code = code
+        self.taskID = taskID
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, at, jobName, layer, totalLayers, detail, code, taskID }
+
+    /// Rows logged before events had ids get a stable one made from their time and kind.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        at = try c.decode(Date.self, forKey: .at)
+        jobName = try c.decodeIfPresent(String.self, forKey: .jobName)
+        layer = try c.decodeIfPresent(Int.self, forKey: .layer)
+        totalLayers = try c.decodeIfPresent(Int.self, forKey: .totalLayers)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        code = try c.decodeIfPresent(String.self, forKey: .code)
+        id = try c.decodeIfPresent(String.self, forKey: .id)
+            ?? "legacy-\(Int(at.timeIntervalSince1970))-\(kind.rawValue)-\(code ?? "")-\((detail ?? "").utf8.reduce(UInt32(5381)) { ($0 &<< 5) &+ $0 &+ UInt32($1) })"
+        taskID = try c.decodeIfPresent(String.self, forKey: .taskID)
+    }
+
+    public enum Kind: String, Codable, Sendable, CaseIterable {
+        case started, firstLayerDone, paused, failed, canceled, finished
+        case hmsWarning, offlineMidPrint, printingWithoutFilament
+    }
+
+    public enum Urgency: String, Codable, Sendable {
+        /// Delivered quietly (canceled: you did it yourself).
+        case passive
+        /// A normal alert.
+        case active
+        /// Breaks through Focus: something needs a look now.
+        case timeSensitive
+    }
+
+    /// Matches the HA automation it replaces (`automation.3d_printer_notifications`).
+    public var urgency: Urgency {
+        switch kind {
+        case .started, .firstLayerDone: .active
+        case .canceled: .passive
+        case .paused, .failed, .finished, .hmsWarning, .offlineMidPrint, .printingWithoutFilament: .timeSensitive
+        }
+    }
+
+    /// The buttons the alert offers, in order.
+    public var actions: [Action] {
+        switch kind {
+        case .firstLayerDone, .printingWithoutFilament: [.pause, .stop]
+        case .paused: [.resume, .stop]
+        default: []
+        }
+    }
+
+    public enum Action: String, Codable, Sendable {
+        case pause, resume, stop
+    }
+
+    /// Whether the alert carries a camera snapshot.
+    public var wantsSnapshot: Bool {
+        ![.canceled, .hmsWarning, .offlineMidPrint, .started].contains(kind)
+    }
+
+    public var title: String {
+        switch kind {
+        case .started: "Print started"
+        case .firstLayerDone: "First layer done"
+        case .paused: "Print paused"
+        case .failed: "Print failed"
+        case .canceled: "Print canceled"
+        case .finished: "Print finished"
+        case .hmsWarning: "Printer warning"
+        case .offlineMidPrint: "Printer offline mid-print"
+        case .printingWithoutFilament: "Printing with no filament"
+        }
+    }
+
+    public var body: String {
+        let layers = layer.map { l in totalLayers.map { "Layer \(l)/\($0)" } ?? "Layer \(l)" }
+        switch kind {
+        case .started:
+            return "Started printing."
+        case .firstLayerDone:
+            return "Check it's stuck down."
+        case .paused:
+            return [layers.map { $0 + "." }, detail ?? "No reason given (paused by hand or by the print file)."]
+                .compactMap { $0 }.joined(separator: " ")
+        case .failed:
+            return [layers.map { "Stopped at " + $0.lowercased() + "." }, detail].compactMap { $0 }.joined(separator: " ")
+        case .canceled:
+            return layers.map { "Stopped at " + $0.lowercased() + "." } ?? "Stopped."
+        case .finished:
+            return "Done. Ready to take off the plate."
+        case .hmsWarning:
+            return [detail, code.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")
+        case .offlineMidPrint:
+            return "No word from the printer for 2 minutes. It may have lost power or Wi-Fi."
+        case .printingWithoutFilament:
+            return (layers.map { $0 + ", but" } ?? "Printing, but") + " no filament is loaded in the nozzle, so nothing is coming out. The printer hasn't noticed."
+        }
+    }
+}
+
+/// Works out events from the printer's successive snapshots. A value type with no clock of its
+/// own: feed it each snapshot with the time it arrived (`observe`), and call `tick` every few
+/// seconds so silence, and a failure whose reason comes late, are noticed.
+///
+/// Rules follow `automation.3d_printer_notifications` in Home Assistant, which they replace.
+public struct EventEngine: Sendable {
+    /// HMS codes never worth an alert: routine notices the printer raises itself.
+    public var ignoredHMS: Set<String> = [
+        "0700_2500_0002_0001", // AMS A uses printer power for drying (the power adapter isn't fitted)
+        "0C00_0300_0003_000B", // Inspecting the first layer: please wait a moment
+    ]
+    public var offlineAfter: TimeInterval = 120
+    /// How long the active extruder must read empty mid-print before the no-filament alert.
+    public var noFilamentAfter: TimeInterval = 60
+    /// A gap in reports longer than this breaks a no-filament hold: no evidence it stayed empty.
+    public var maxReportGap: TimeInterval = 15
+    /// How long to wait after FAILED for the error that says whether it was a cancel.
+    public var failureSettle: TimeInterval = 10
+
+    public private(set) var previous: PrinterSnapshot?
+    public private(set) var lastMessageAt: Date?
+    private var job = Job()
+    private var offlineSent = false
+    private var knownHMS: Set<String> = []
+    /// FAILED seen, outcome not yet sent: since when, and the snapshot.
+    private var pendingFailure: (since: Date, snapshot: PrinterSnapshot)?
+
+    /// What has been said about the current job.
+    private struct Job {
+        var taskID: String?
+        var jobName: String?
+        /// The print error showing when the job started: left over from the last job.
+        var staleError: PrintError?
+        /// Layer 0 or 1 seen in this job, so a layer count left from the last job can't pass
+        /// for the first layer being done.
+        var sawEarlyLayer = false
+        var firstLayerSent = false
+        var noFilamentSince: Date?
+        var noFilamentSent = false
+    }
+
+    public init() {}
+
+    public mutating func observe(_ s: PrinterSnapshot, at now: Date) -> [PrinterEvent] {
+        let gap = lastMessageAt.map { now.timeIntervalSince($0) } ?? 0
+        lastMessageAt = now
+        offlineSent = false
+        defer { previous = s }
+
+        // The first snapshot after a (re)start only sets the baseline: no alerts for what was
+        // already true when the service came up.
+        guard let old = previous else {
+            knownHMS = Set(s.hms.map(\.id))
+            job = Job(taskID: s.taskID, jobName: s.jobName, staleError: s.isPrinting ? nil : s.printError)
+            job.firstLayerSent = s.gcodeState == .running && (s.layer ?? 0) >= 2
+            job.sawEarlyLayer = job.firstLayerSent
+            if s.gcodeState == .failed { job.staleError = s.printError }
+            return []
+        }
+
+        var events: [PrinterEvent] = []
+        let state = s.gcodeState, was = old.gcodeState
+
+        // A new job: printing after not printing, or a different job id or name while printing
+        // (the service missed the end of one and the start of the next).
+        let differentJob = (s.taskID != nil && job.taskID != nil && s.taskID != job.taskID)
+            || (s.jobName != nil && job.jobName != nil && s.jobName != job.jobName)
+        if s.isPrinting, !old.isPrinting || differentJob {
+            pendingFailure = nil
+            job = Job(taskID: s.taskID, jobName: s.jobName, staleError: s.printError ?? old.printError)
+            events.append(event(.started, s, now))
+        }
+        if s.isPrinting {
+            job.taskID = s.taskID ?? job.taskID
+            job.jobName = s.jobName ?? job.jobName
+        }
+
+        if s.isPrinting, (s.layer ?? 0) <= 1 { job.sawEarlyLayer = true }
+        if state == .running, job.sawEarlyLayer, !job.firstLayerSent, (s.layer ?? 0) >= 2 {
+            job.firstLayerSent = true
+            events.append(event(.firstLayerDone, s, now))
+        }
+        if state == .pause, was != .pause {
+            events.append(event(.paused, s, now, detail: pauseReason(s, newHMS: Set(s.hms.map(\.id)).subtracting(knownHMS))))
+        }
+
+        // FAILED: wait (briefly) for an error from this job that says cancel or failure.
+        if state == .failed, was != .failed, old.isPrinting || pendingFailure == nil {
+            pendingFailure = (now, s)
+        }
+        if state != .failed { pendingFailure = nil }
+        if var pending = pendingFailure, state == .failed {
+            pending.snapshot = s
+            pendingFailure = pending
+            events += settleFailure(now: now)
+        }
+
+        if state == .finish, was != .finish, old.isPrinting {
+            events.append(event(.finished, s, now))
+        }
+
+        // New HMS warnings (ones that weren't showing before), once per code.
+        var seen = Set<String>()
+        for entry in s.hms where seen.insert(entry.id).inserted && !knownHMS.contains(entry.id) && !ignoredHMS.contains(entry.id) {
+            events.append(event(.hmsWarning, s, now, detail: entry.text ?? "HMS \(entry.id), \(entry.module)", code: entry.id))
+        }
+        knownHMS = seen
+
+        if s.isPrintingWithoutFilament {
+            if job.noFilamentSince == nil || gap > maxReportGap { job.noFilamentSince = now }
+            if !job.noFilamentSent, let since = job.noFilamentSince, now.timeIntervalSince(since) >= noFilamentAfter {
+                job.noFilamentSent = true
+                events.append(event(.printingWithoutFilament, s, now))
+            }
+        } else {
+            job.noFilamentSince = nil
+            // Re-arm once filament is back, so a second run-dry in the same job alerts again.
+            if s.activeExtruder?.hasFilament == true { job.noFilamentSent = false }
+        }
+
+        return events
+    }
+
+    /// Call every few seconds. Reports the printer going silent mid-print (once per silence)
+    /// and a failure whose reason never came.
+    public mutating func tick(now: Date) -> [PrinterEvent] {
+        var events = settleFailure(now: now)
+        if let last = lastMessageAt, let s = previous, s.isPrinting, !offlineSent,
+           now.timeIntervalSince(last) >= offlineAfter {
+            offlineSent = true
+            events.append(event(.offlineMidPrint, s, now))
+        }
+        return events
+    }
+
+    /// Sends canceled or failed once the job's own error is known, or the wait is over.
+    private mutating func settleFailure(now: Date) -> [PrinterEvent] {
+        guard let (since, s) = pendingFailure else { return [] }
+        let error = s.printError == job.staleError ? nil : s.printError
+        if error == nil, now.timeIntervalSince(since) < failureSettle { return [] }
+        pendingFailure = nil
+        if error?.isCancel == true { return [event(.canceled, s, now)] }
+        return [event(.failed, s, now, detail: error?.text ?? error.map { "Error \($0.id)." })]
+    }
+
+    private func event(_ kind: PrinterEvent.Kind, _ s: PrinterSnapshot, _ now: Date,
+                       detail: String? = nil, code: String? = nil) -> PrinterEvent {
+        PrinterEvent(kind: kind, at: now, jobName: s.jobName ?? job.jobName, layer: s.layer,
+                     totalLayers: s.totalLayers, detail: detail, code: code, taskID: s.taskID ?? job.taskID)
+    }
+
+    private func pauseReason(_ s: PrinterSnapshot, newHMS: Set<String>) -> String? {
+        if let error = s.printError, error != job.staleError, let text = error.text { return text }
+        if let stage = s.stage {
+            if stage.name.hasPrefix("Paused: ") {
+                return String(stage.name.dropFirst("Paused: ".count)).capitalizingFirst + "."
+            }
+            // Paused by user (16), by G-code (30) or M400 (5): no fault to blame.
+            if [5, 16, 30].contains(stage.id) { return nil }
+        }
+        // Only a warning that appeared with the pause; an old one (no microSD card) isn't why.
+        if let hms = s.hms.filter({ newHMS.contains($0.id) && !ignoredHMS.contains($0.id) })
+            .max(by: { $0.severity < $1.severity }), let text = hms.text {
+            return text
+        }
+        return nil
+    }
+}
+
+private extension String {
+    var capitalizingFirst: String { prefix(1).uppercased() + dropFirst() }
+}

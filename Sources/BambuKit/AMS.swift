@@ -1,0 +1,109 @@
+import Foundation
+
+public struct AMSUnit: Codable, Sendable, Equatable, Identifiable {
+    /// 0–3 for AMS 2 Pro (and older AMS), 128+ for AMS HT.
+    public var id: Int
+    /// 1 (dry) to 5 (wet), the printer's `humidity`.
+    public var humidityIndex: Int?
+    /// Relative humidity in %, the printer's `humidity_raw`.
+    public var humidityPercent: Int?
+    public var temperature: Double?
+    public var drying: Drying?
+    public var trays: [Tray]
+
+    public var kind: Kind { id >= 128 ? .ht : .pro }
+
+    /// "AMS 1", "AMS 2", "AMS HT" (more than one HT gets "AMS HT 2" and up).
+    public var displayName: String {
+        kind == .ht ? (id == 128 ? "AMS HT" : "AMS HT \(id - 127)") : "AMS \(id + 1)"
+    }
+
+    public enum Kind: String, Codable, Sendable {
+        /// AMS 2 Pro: four trays, dries at 45–65 °C.
+        case pro
+        /// AMS HT: one tray, dries at 45–85 °C.
+        case ht
+
+        public var dryingTemperatures: ClosedRange<Int> { self == .ht ? 45...85 : 45...65 }
+    }
+
+    public struct Drying: Codable, Sendable, Equatable {
+        public var minutesLeft: Int
+        public var temperature: Int?
+        public var hours: Int?
+    }
+}
+
+public struct Tray: Codable, Sendable, Equatable, Identifiable {
+    public var id: Int
+    /// "PLA", "PETG-CF". Nil for an empty tray.
+    public var type: String?
+    /// "PLA Matte", "PLA Sparkle". Empty for a spool without a Bambu RFID tag.
+    public var name: String?
+    /// RRGGBBAA, e.g. "61C680FF".
+    public var color: String?
+    /// Percent left on the spool, nil when unknown (the printer reports -1).
+    public var remainPercent: Int?
+    /// Whether a spool is in the tray, from the AMS's `tray_exist_bits`. A spool without a Bambu
+    /// RFID tag is present but has no `type` until someone sets it on the printer.
+    public var occupied: Bool?
+    public var profileID: String?
+    public var variantID: String?
+    public var tagged: Bool?
+    /// Values supplied by the AMS. Zero indicates no usable preset.
+    public var dryingDegrees: Int?
+    public var dryingHours: Int?
+
+    public var isEmpty: Bool { occupied.map { !$0 } ?? (type == nil) }
+}
+
+extension AMSUnit {
+    /// `existBits` is the parent `ams.tray_exist_bits`: bit `id * 4 + tray` for AMS 2 Pro units,
+    /// bit `16 + (id - 128)` for AMS HT (the fixture's "100ff": eight Pro trays and the HT).
+    init?(json: JSONValue, existBits: UInt64?) {
+        guard let id = json["id"]?.int else { return nil }
+        self.id = id
+        humidityIndex = json["humidity"]?.int
+        humidityPercent = json["humidity_raw"]?.int
+        temperature = json["temp"]?.double
+        if let minutes = json["dry_time"]?.int, minutes > 0 {
+            drying = Drying(
+                minutesLeft: minutes,
+                temperature: json["dry_setting"]?["dry_temperature"]?.int,
+                hours: json["dry_setting"]?["dry_duration"]?.int
+            )
+        }
+        trays = (json["tray"]?.array ?? []).compactMap(Tray.init(json:)).sorted { $0.id < $1.id }
+        if let bits = existBits {
+            for i in trays.indices {
+                let tray = trays[i].id
+                let bit: Int? = switch id {
+                case 0...3 where (0...3).contains(tray): id * 4 + tray
+                case 128...135: 16 + (id - 128)
+                default: nil
+                }
+                if let bit { trays[i].occupied = bits & (UInt64(1) << UInt64(bit)) != 0 }
+            }
+        }
+    }
+}
+
+extension Tray {
+    init?(json: JSONValue) {
+        guard let id = json["id"]?.int else { return nil }
+        self.id = id
+        let type = json["tray_type"]?.string ?? ""
+        self.type = type.isEmpty ? nil : type
+        dryingDegrees = json["drying_temp"]?.int
+        dryingHours = json["drying_time"]?.int
+        name = json["tray_sub_brands"]?.string
+        profileID = json["tray_info_idx"]?.string
+        variantID = json["tray_id_name"]?.string
+        if let uid = json["tag_uid"]?.string, let uuid = json["tray_uuid"]?.string,
+           uid.count == 16, uuid.count == 32 {
+            tagged = (uid + uuid).contains { $0 != "0" } || !(variantID ?? "").isEmpty
+        }
+        color = json["tray_color"]?.string
+        if let remain = json["remain"]?.int, remain >= 0 { remainPercent = remain }
+    }
+}

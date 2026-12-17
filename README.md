@@ -1,0 +1,28 @@
+# BambuKit
+
+A Swift 6 package for local Bambu Lab H2C printer reports, events and commands.
+Used by [Clawprint Server](https://github.com/mthole/clawprint-server). Independent community software, unaffiliated with Bambu Lab.
+
+## Try it offline
+
+Run `swift test` with Swift 6.3 on macOS or Linux. The synthetic fixtures contain
+no credentials, print files or real device IDs. To add the library to SwiftPM, use
+`.package(url: "https://github.com/mthole/BambuKit.git", from: "0.1.0")`.
+
+```swift
+import BambuKit
+
+var state = PrinterState()
+try state.apply(data: reportData)
+let printer = state.snapshot
+print(printer.gcodeState, printer.ams.map(\.displayName))
+```
+
+Keep one state per printer and reset it when changing devices. A full report
+replaces state, a delta merges objects and replaces arrays. Use the received
+timestamp to check freshness before displaying values or authorizing controls.
+The package itself never connects to the network. Applications must authenticate
+and authorize clients, confirm physical actions and enforce model-specific limits.
+
+The public package includes generic presets only. A missing mapping or missing
+RFID estimate means unknown. See [NOTICE](NOTICE.md) and [MIT license](LICENSE).

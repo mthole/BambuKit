@@ -1,0 +1,139 @@
+import Foundation
+
+/// The printer's current state, built up from the reports it sends on `device/<serial>/report`.
+///
+/// Feed every MQTT message to `apply(_:)`; read `snapshot` for the typed view. Only
+/// `push_status` reports change the state: command replies (`pause`, `ams_filament_drying` and
+/// the like) come back on the same topic and are returned by `apply` for whoever is waiting.
+public struct PrinterState: Sendable {
+    /// The merged `print` object of every push_status report so far.
+    public private(set) var raw: JSONValue = .object([:])
+    public private(set) var reportCount = 0
+
+    public init() {}
+
+    public enum Message: Sendable, Equatable {
+        /// A status report, merged into the state.
+        case status
+        /// A reply to a command: its `command`, `sequence_id` and `result` if the printer gave one.
+        case reply(command: String, sequenceID: String?, result: String?, reason: String?)
+        case other
+    }
+
+    @discardableResult
+    public mutating func apply(_ message: JSONValue) -> Message {
+        for key in ["print", "system", "info", "pushing"] {
+            guard let body = message[key] else { continue }
+            let command = body["command"]?.string ?? ""
+            if key == "print", command == "push_status" {
+                // msg 0 is a whole report and replaces the state; msg 1 is a change to merge.
+                raw = body["msg"]?.int == 0 ? body : raw.merging(body)
+                reportCount += 1
+                return .status
+            }
+            return .reply(
+                command: command,
+                sequenceID: body["sequence_id"]?.string,
+                result: body["result"]?.string,
+                reason: body["reason"]?.string
+            )
+        }
+        return .other
+    }
+
+    @discardableResult
+    public mutating func apply(data: Data) throws -> Message {
+        try apply(JSONValue(data: data))
+    }
+
+    public var snapshot: PrinterSnapshot { PrinterSnapshot(report: raw) }
+}
+
+extension PrinterSnapshot {
+    /// Reads a merged `print` report.
+    public init(report p: JSONValue) {
+        doorOpen = p["stat"]?.hex.map { $0 & (1 << 23) != 0 }
+        plateIndex = p["plate_idx"]?.int.flatMap { (1...256).contains($0) ? $0 : nil }
+        jobFile = p["subtask_name"]?.string
+        if let mapping = p["mapping"]?.array, (1...64).contains(mapping.count) {
+            // Never compactMap: holes must not shift the other spool assignments.
+            filamentSlots = mapping.map { slot -> TraySlot? in
+                guard let value = slot.int, let bay = TraySlot(packed: value),
+                      ((0...3).contains(bay.ams) && (0...3).contains(bay.tray)) ||
+                      ((128...135).contains(bay.ams) && bay.tray == 0) else { return nil }
+                return bay
+            }
+        }
+        gcodeState = GcodeState(p["gcode_state"]?.string)
+
+        if let name = p["subtask_name"]?.string, !name.isEmpty {
+            var n = name
+            for suffix in [".gcode.3mf", ".3mf", ".gcode"] where n.lowercased().hasSuffix(suffix) {
+                n.removeLast(suffix.count)
+                break
+            }
+            jobName = n
+        }
+        if let id = p["task_id"]?.string, !id.isEmpty, id != "0" { taskID = id }
+        percent = p["mc_percent"]?.int ?? p["percent"]?.int
+        layer = p["layer_num"]?.int ?? p["3D"]?["layer_num"]?.int
+        totalLayers = p["total_layer_num"]?.int ?? p["3D"]?["total_layer_num"]?.int
+        remainingMinutes = p["mc_remaining_time"]?.int ?? p["remain_time"]?.int
+        stage = p["stg_cur"]?.int.map(Stage.init(id:))
+
+        if let code = p["print_error"]?.int.flatMap(UInt32.init(exactly:)), code != 0 {
+            printError = PrintError(code: code)
+        }
+        hms = (p["hms"]?.array ?? []).compactMap { entry in
+            guard let attr = entry["attr"]?.int.flatMap(UInt32.init(exactly:)),
+                  let code = entry["code"]?.int.flatMap(UInt32.init(exactly:)) else { return nil }
+            return HMSEntry(attr: attr, code: code)
+        }
+
+        let device = p["device"]
+        if let packed = device?["bed"]?["info"]?["temp"]?.int ?? device?["bed_temp"]?.int {
+            bed = Temperature(packed: packed)
+        } else if let current = p["bed_temper"]?.double {
+            bed = Temperature(current: current, target: p["bed_target_temper"]?.double ?? 0)
+        }
+        if let packed = device?["ctc"]?["info"]?["temp"]?.int {
+            chamber = Temperature(packed: packed)
+        }
+
+        extruders = (device?["extruder"]?["info"]?.array ?? []).compactMap { e in
+            guard let id = e["id"]?.int else { return nil }
+            return Extruder(
+                id: id,
+                temperature: e["temp"]?.int.map(Temperature.init(packed:)),
+                // Bit 1 of `info` is the extruder's filament sensor (ha-bambulab, checked
+                // against the H2C on 2026-12-16: right empty, left loaded).
+                hasFilament: e["info"]?.int.map { $0 & 0x2 != 0 },
+                source: e["snow"]?.int.flatMap(TraySlot.init(packed:))
+            )
+        }.sorted { $0.id < $1.id }
+        if let state = device?["extruder"]?["state"]?.int {
+            // Bits 4–7; 15 while switching, which leaves it unknown.
+            let index = (state >> 4) & 0xF
+            if index <= 1, extruders.contains(where: { $0.id == index }) { activeExtruderID = index }
+        }
+
+        let existBits = p["ams"]?["tray_exist_bits"]?.hex
+        ams = (p["ams"]?["ams"]?.array ?? [])
+            .compactMap { AMSUnit(json: $0, existBits: existBits) }
+            .sorted { $0.id < $1.id }
+
+        chamberLightOn = p["lights_report"]?.array?
+            .first { $0["node"]?.string == "chamber_light" }?["mode"]?.string
+            .map { $0 == "on" }
+        speedLevel = p["spd_lvl"]?.int
+
+        if let url = p["ipcam"]?["rtsp_url"]?.string, !url.isEmpty, url != "disable" {
+            // The printer reports it without credentials; strip any anyway.
+            if var c = URLComponents(string: url) {
+                c.user = nil
+                c.password = nil
+                cameraURL = c.string
+            }
+        }
+    }
+}

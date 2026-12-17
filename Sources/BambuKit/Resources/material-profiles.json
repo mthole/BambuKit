@@ -1,0 +1,205 @@
+[
+  {
+    "id": "GFB99",
+    "name": "Generic ABS",
+    "type": "ABS",
+    "low": 240,
+    "high": 280
+  },
+  {
+    "id": "GFB98",
+    "name": "Generic ASA",
+    "type": "ASA",
+    "low": 240,
+    "high": 280
+  },
+  {
+    "id": "GFS97",
+    "name": "Generic BVOH",
+    "type": "BVOH",
+    "low": 190,
+    "high": 240
+  },
+  {
+    "id": "GFR99",
+    "name": "Generic EVA",
+    "type": "EVA",
+    "low": 175,
+    "high": 220
+  },
+  {
+    "id": "GFS98",
+    "name": "Generic HIPS",
+    "type": "HIPS",
+    "low": 220,
+    "high": 270
+  },
+  {
+    "id": "GFN99",
+    "name": "Generic PA",
+    "type": "PA",
+    "low": 240,
+    "high": 280
+  },
+  {
+    "id": "GFN98",
+    "name": "Generic PA-CF",
+    "type": "PA-CF",
+    "low": 260,
+    "high": 300
+  },
+  {
+    "id": "GFC99",
+    "name": "Generic PC",
+    "type": "PC",
+    "low": 260,
+    "high": 290
+  },
+  {
+    "id": "GFG97",
+    "name": "Generic PCTG",
+    "type": "PCTG",
+    "low": 240,
+    "high": 270
+  },
+  {
+    "id": "GFP99",
+    "name": "Generic PE",
+    "type": "PE",
+    "low": 175,
+    "high": 220
+  },
+  {
+    "id": "GFP98",
+    "name": "Generic PE-CF",
+    "type": "PE-CF",
+    "low": 175,
+    "high": 220
+  },
+  {
+    "id": "GFG99",
+    "name": "Generic PETG",
+    "type": "PETG",
+    "low": 220,
+    "high": 270
+  },
+  {
+    "id": "GFG96",
+    "name": "Generic PETG HF",
+    "type": "PETG",
+    "low": 220,
+    "high": 270
+  },
+  {
+    "id": "GFG98",
+    "name": "Generic PETG-CF",
+    "type": "PETG-CF",
+    "low": 240,
+    "high": 270
+  },
+  {
+    "id": "GFR98",
+    "name": "Generic PHA",
+    "type": "PHA",
+    "low": 190,
+    "high": 240
+  },
+  {
+    "id": "GFL99",
+    "name": "Generic PLA",
+    "type": "PLA",
+    "low": 190,
+    "high": 240
+  },
+  {
+    "id": "GFL95",
+    "name": "Generic PLA High Speed",
+    "type": "PLA",
+    "low": 190,
+    "high": 240
+  },
+  {
+    "id": "GFL96",
+    "name": "Generic PLA Silk",
+    "type": "PLA",
+    "low": 190,
+    "high": 240
+  },
+  {
+    "id": "GFL98",
+    "name": "Generic PLA-CF",
+    "type": "PLA-CF",
+    "low": 190,
+    "high": 240
+  },
+  {
+    "id": "GFP97",
+    "name": "Generic PP",
+    "type": "PP",
+    "low": 220,
+    "high": 250
+  },
+  {
+    "id": "GFP96",
+    "name": "Generic PP-CF",
+    "type": "PP-CF",
+    "low": 220,
+    "high": 250
+  },
+  {
+    "id": "GFP95",
+    "name": "Generic PP-GF",
+    "type": "PP-GF",
+    "low": 220,
+    "high": 250
+  },
+  {
+    "id": "GFN97",
+    "name": "Generic PPA-CF",
+    "type": "PPA-CF",
+    "low": 280,
+    "high": 320
+  },
+  {
+    "id": "GFN96",
+    "name": "Generic PPA-GF",
+    "type": "PPA-GF",
+    "low": 280,
+    "high": 320
+  },
+  {
+    "id": "GFT97",
+    "name": "Generic PPS",
+    "type": "PPS",
+    "low": 300,
+    "high": 340
+  },
+  {
+    "id": "GFT98",
+    "name": "Generic PPS-CF",
+    "type": "PPS-CF",
+    "low": 310,
+    "high": 340
+  },
+  {
+    "id": "GFS99",
+    "name": "Generic PVA",
+    "type": "PVA",
+    "low": 190,
+    "high": 240
+  },
+  {
+    "id": "GFU99",
+    "name": "Generic TPU",
+    "type": "TPU",
+    "low": 200,
+    "high": 250
+  },
+  {
+    "id": "GFU98",
+    "name": "Generic TPU for AMS",
+    "type": "TPU-AMS",
+    "low": 200,
+    "high": 250
+  }
+]
