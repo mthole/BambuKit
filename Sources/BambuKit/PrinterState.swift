@@ -54,6 +54,7 @@ extension PrinterSnapshot {
     public init(report p: JSONValue) {
         doorOpen = p["stat"]?.hex.map { $0 & (1 << 23) != 0 }
         plateIndex = p["plate_idx"]?.int.flatMap { (1...256).contains($0) ? $0 : nil }
+        skippedObjects = p["s_obj"]?.array.map { !$0.isEmpty }
         jobFile = p["subtask_name"]?.string
         if let mapping = p["mapping"]?.array, (1...64).contains(mapping.count) {
             // Never compactMap: holes must not shift the other spool assignments.

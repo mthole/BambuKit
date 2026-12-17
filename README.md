@@ -3,11 +3,13 @@
 A Swift 6 package for local Bambu Lab H2C printer reports, events and commands.
 Used by [Clawprint Server](https://github.com/mthole/clawprint-server). Independent community software, unaffiliated with Bambu Lab.
 
+Version 0.2 adds `resumed` and `filamentShortage` event kinds. Update exhaustive switches before upgrading. A confirmed AMS runout includes a reason on the pause event. The application can issue a separate shortage event after comparing a matched slice against the reported capacity and the inventory. Missing capacities stay unknown.
+
 ## Try it offline
 
 Run `swift test` with Swift 6.3 on macOS or Linux. The synthetic fixtures contain
 no credentials, print files or real device IDs. To add the library to SwiftPM, use
-`.package(url: "https://github.com/mthole/BambuKit.git", from: "0.1.0")`.
+`.package(url: "https://github.com/mthole/BambuKit.git", from: "0.2.0")`.
 
 ```swift
 import BambuKit

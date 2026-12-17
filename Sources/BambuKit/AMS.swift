@@ -44,6 +44,8 @@ public struct Tray: Codable, Sendable, Equatable, Identifiable {
     public var color: String?
     /// Percent left on the spool, nil when unknown (the printer reports -1).
     public var remainPercent: Int?
+    /// Rated net mass from the tag. Unlabelled spools need a measured capacity.
+    public var capacityGrams: Int?
     /// Whether a spool is in the tray, from the AMS's `tray_exist_bits`. A spool without a Bambu
     /// RFID tag is present but has no `type` until someone sets it on the printer.
     public var occupied: Bool?
@@ -104,6 +106,9 @@ extension Tray {
             tagged = (uid + uuid).contains { $0 != "0" } || !(variantID ?? "").isEmpty
         }
         color = json["tray_color"]?.string
-        if let remain = json["remain"]?.int, remain >= 0 { remainPercent = remain }
+        if let remain = json["remain"]?.int, (0...100).contains(remain) { remainPercent = remain }
+        if tagged == true, let grams = json["tray_weight"]?.int, (1...5000).contains(grams) {
+            capacityGrams = grams
+        }
     }
 }

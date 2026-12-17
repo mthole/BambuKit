@@ -18,6 +18,13 @@ public struct HMSEntry: Codable, Sendable, Hashable, Identifiable {
         }.joined(separator: "_")
     }
 
+    /// Slot runout only. Other AMS notices (including dryer power) share the same code.
+    public var isFilamentRunout: Bool {
+        [0x07, 0x18].contains(attr >> 24) &&
+        (0x20...0x23).contains((attr >> 8) & 0xFF) && attr & 0xFF == 0 &&
+        [0x0002_0001, 0x0002_0005, 0x0003_0001, 0x0003_0002].contains(code)
+    }
+
     public var severity: Severity { Severity(rawValue: Int(code >> 16)) ?? .unknown }
 
     public var module: String {
@@ -66,6 +73,11 @@ public struct PrintError: Codable, Sendable, Hashable {
     }
 
     public var text: String? { ErrorText.shared.printError[String(format: "%08X", code)].flatMap { $0.isEmpty ? nil : $0 } }
+
+    public var isFilamentRunout: Bool {
+        [0x0300_8004, 0x0300_8015].contains(code) ||
+            ([0x07, 0x18].contains(code >> 24) && [0x8011, 0x801A].contains(code & 0xFFFF))
+    }
 
     /// Errors that mean the user canceled rather than something failing. The H2C reports a
     /// cancel from the screen or app as a FAILED state with one of these.

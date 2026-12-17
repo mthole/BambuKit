@@ -49,7 +49,7 @@ public struct PrinterEvent: Codable, Sendable, Equatable {
     }
 
     public enum Kind: String, Codable, Sendable, CaseIterable {
-        case started, firstLayerDone, paused, failed, canceled, finished
+        case started, firstLayerDone, paused, resumed, failed, canceled, finished, filamentShortage
         case hmsWarning, offlineMidPrint, printingWithoutFilament
     }
 
@@ -65,9 +65,9 @@ public struct PrinterEvent: Codable, Sendable, Equatable {
     /// Matches the HA automation it replaces (`automation.3d_printer_notifications`).
     public var urgency: Urgency {
         switch kind {
-        case .started, .firstLayerDone: .active
+        case .started, .firstLayerDone, .resumed: .active
         case .canceled: .passive
-        case .paused, .failed, .finished, .hmsWarning, .offlineMidPrint, .printingWithoutFilament: .timeSensitive
+        case .paused, .failed, .finished, .filamentShortage, .hmsWarning, .offlineMidPrint, .printingWithoutFilament: .timeSensitive
         }
     }
 
@@ -86,14 +86,16 @@ public struct PrinterEvent: Codable, Sendable, Equatable {
 
     /// Whether the alert carries a camera snapshot.
     public var wantsSnapshot: Bool {
-        ![.canceled, .hmsWarning, .offlineMidPrint, .started].contains(kind)
+        ![.canceled, .hmsWarning, .offlineMidPrint, .started, .resumed, .filamentShortage].contains(kind)
     }
 
     public var title: String {
         switch kind {
         case .started: "Print started"
         case .firstLayerDone: "First layer done"
-        case .paused: "Print paused"
+        case .paused: code == "runout" ? "Out of filament" : "Print paused"
+        case .resumed: "Print resumed"
+        case .filamentShortage: "Filament may run out"
         case .failed: "Print failed"
         case .canceled: "Print canceled"
         case .finished: "Print finished"
@@ -108,6 +110,10 @@ public struct PrinterEvent: Codable, Sendable, Equatable {
         switch kind {
         case .started:
             return "Started printing."
+        case .resumed:
+            return layers.map { "Printing again at " + $0.lowercased() + "." } ?? "Printing again."
+        case .filamentShortage:
+            return detail ?? "Check the remaining filament before continuing."
         case .firstLayerDone:
             return "Check it's stuck down."
         case .paused:
@@ -168,6 +174,8 @@ public struct EventEngine: Sendable {
         var firstLayerSent = false
         var noFilamentSince: Date?
         var noFilamentSent = false
+        var paused = false
+        var runoutAnnounced = false
     }
 
     public init() {}
@@ -185,6 +193,8 @@ public struct EventEngine: Sendable {
             job = Job(taskID: s.taskID, jobName: s.jobName, staleError: s.isPrinting ? nil : s.printError)
             job.firstLayerSent = s.gcodeState == .running && (s.layer ?? 0) >= 2
             job.sawEarlyLayer = job.firstLayerSent
+            job.paused = s.gcodeState == .pause
+            job.runoutAnnounced = job.paused && s.reportedRunout
             if s.gcodeState == .failed { job.staleError = s.printError }
             return []
         }
@@ -212,7 +222,17 @@ public struct EventEngine: Sendable {
             events.append(event(.firstLayerDone, s, now))
         }
         if state == .pause, was != .pause {
-            events.append(event(.paused, s, now, detail: pauseReason(s, newHMS: Set(s.hms.map(\.id)).subtracting(knownHMS))))
+            job.paused = true
+            let runout = (s.printError != job.staleError && s.printError?.isFilamentRunout == true)
+                || s.hms.contains { $0.isFilamentRunout && !knownHMS.contains($0.id) }
+            job.runoutAnnounced = runout
+            let detail = runout ? "Load a replacement spool and resume when ready." :
+                pauseReason(s, newHMS: Set(s.hms.map(\.id)).subtracting(knownHMS))
+            events.append(event(.paused, s, now, detail: detail, code: runout ? "runout" : nil))
+        } else if state == .running, job.paused, old.isPrinting, !differentJob {
+            job.paused = false
+            job.runoutAnnounced = false
+            events.append(event(.resumed, s, now))
         }
 
         // FAILED: wait (briefly) for an error from this job that says cancel or failure.
@@ -233,6 +253,7 @@ public struct EventEngine: Sendable {
         // New HMS warnings (ones that weren't showing before), once per code.
         var seen = Set<String>()
         for entry in s.hms where seen.insert(entry.id).inserted && !knownHMS.contains(entry.id) && !ignoredHMS.contains(entry.id) {
+            if state == .pause && job.runoutAnnounced && entry.isFilamentRunout { continue }
             events.append(event(.hmsWarning, s, now, detail: entry.text ?? "HMS \(entry.id), \(entry.module)", code: entry.id))
         }
         knownHMS = seen

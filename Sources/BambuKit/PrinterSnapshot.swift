@@ -10,6 +10,12 @@ public struct PrinterSnapshot: Codable, Sendable, Equatable {
     /// The printer's id for the current job (`task_id`), nil when it reports none or "0".
     /// Tells two jobs apart when the service missed the gap between them.
     public var taskID: String?
+    /// Partial plates no longer match the original slicer's usage estimate.
+    public var skippedObjects: Bool?
+
+    public var reportedRunout: Bool {
+        printError?.isFilamentRunout == true || hms.contains(where: \.isFilamentRunout)
+    }
     public var percent: Int?
     public var layer: Int?
     public var totalLayers: Int?
