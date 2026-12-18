@@ -5,11 +5,13 @@ Used by [Clawprint Server](https://github.com/mthole/clawprint-server). Independ
 
 Version 0.2 adds `resumed` and `filamentShortage` event kinds. Update exhaustive switches before upgrading. A confirmed AMS runout includes a reason on the pause event. The application can issue a separate shortage event after comparing a matched slice against the reported capacity and the inventory. Missing capacities stay unknown.
 
+Version 0.2.1 recognizes a stage-only runout and combines a near-simultaneous AMS warning and pause into one alert. Keep calling `tick(now:)` periodically to resolve incomplete reports when no new message arrives.
+
 ## Try it offline
 
 Run `swift test` with Swift 6.3 on macOS or Linux. The synthetic fixtures contain
 no credentials, print files or real device IDs. To add the library to SwiftPM, use
-`.package(url: "https://github.com/mthole/BambuKit.git", from: "0.2.0")`.
+`.package(url: "https://github.com/mthole/BambuKit.git", from: "0.2.1")`.
 
 ```swift
 import BambuKit

@@ -174,6 +174,8 @@ public struct EventEngine: Sendable {
         var firstLayerSent = false
         var noFilamentSince: Date?
         var noFilamentSent = false
+        var pendingRunout: PrinterEvent?
+        var pausePendingSince: Date?
         var paused = false
         var runoutAnnounced = false
     }
@@ -214,6 +216,10 @@ public struct EventEngine: Sendable {
         if s.isPrinting {
             job.taskID = s.taskID ?? job.taskID
             job.jobName = s.jobName ?? job.jobName
+            // Once cleared during this job, the same fault can legitimately recur.
+            if old.isPrinting && !differentJob && s.printError == nil { job.staleError = nil }
+        } else {
+            job.pendingRunout = nil
         }
 
         if s.isPrinting, (s.layer ?? 0) <= 1 { job.sawEarlyLayer = true }
@@ -221,15 +227,13 @@ public struct EventEngine: Sendable {
             job.firstLayerSent = true
             events.append(event(.firstLayerDone, s, now))
         }
-        if state == .pause, was != .pause {
-            job.paused = true
-            let runout = (s.printError != job.staleError && s.printError?.isFilamentRunout == true)
-                || s.hms.contains { $0.isFilamentRunout && !knownHMS.contains($0.id) }
-            job.runoutAnnounced = runout
-            let detail = runout ? "Load a replacement spool and resume when ready." :
-                pauseReason(s, newHMS: Set(s.hms.map(\.id)).subtracting(knownHMS))
-            events.append(event(.paused, s, now, detail: detail, code: runout ? "runout" : nil))
-        } else if state == .running, job.paused, old.isPrinting, !differentJob {
+        if state == .pause, was != .pause || differentJob {
+            job.pausePendingSince = now
+        } else if state != .pause {
+            job.pausePendingSince = nil
+        }
+        if let pause = settlePause(s, now:now) { events.append(pause) }
+        if state == .running, job.paused, old.isPrinting, !differentJob {
             job.paused = false
             job.runoutAnnounced = false
             events.append(event(.resumed, s, now))
@@ -254,8 +258,15 @@ public struct EventEngine: Sendable {
         var seen = Set<String>()
         for entry in s.hms where seen.insert(entry.id).inserted && !knownHMS.contains(entry.id) && !ignoredHMS.contains(entry.id) {
             if state == .pause && job.runoutAnnounced && entry.isFilamentRunout { continue }
-            events.append(event(.hmsWarning, s, now, detail: entry.text ?? "HMS \(entry.id), \(entry.module)", code: entry.id))
+            let warning = event(.hmsWarning, s, now, detail: entry.text ?? "HMS \(entry.id), \(entry.module)", code: entry.id)
+            if entry.isFilamentRunout && s.isPrinting && state != .pause {
+                // The AMS can signal first. Coalesce this into the same pause alert.
+                if job.pendingRunout == nil { job.pendingRunout = warning }
+            } else {
+                events.append(warning)
+            }
         }
+        if let warning = settleRunout(now: now) { events.append(warning) }
         knownHMS = seen
 
         if s.isPrintingWithoutFilament {
@@ -277,12 +288,44 @@ public struct EventEngine: Sendable {
     /// and a failure whose reason never came.
     public mutating func tick(now: Date) -> [PrinterEvent] {
         var events = settleFailure(now: now)
+        if let s = previous, let pause = settlePause(s, now:now) { events.append(pause) }
+        if let warning = settleRunout(now: now) { events.append(warning) }
         if let last = lastMessageAt, let s = previous, s.isPrinting, !offlineSent,
            now.timeIntervalSince(last) >= offlineAfter {
             offlineSent = true
             events.append(event(.offlineMidPrint, s, now))
         }
         return events
+    }
+
+    /// A standalone warning still matters when automatic spool switching avoids a pause.
+    private mutating func settleRunout(now: Date) -> PrinterEvent? {
+        guard let warning = job.pendingRunout, now.timeIntervalSince(warning.at) >= 2 else { return nil }
+        job.pendingRunout = nil
+        return warning
+    }
+
+    /// The state transition and its reason can arrive in separate MQTT reports.
+    /// Send known reasons immediately. Give an unexplained pause two seconds
+    /// before issuing a generic alert, even if the printer then falls silent.
+    private mutating func settlePause(_ s: PrinterSnapshot, now: Date) -> PrinterEvent? {
+        guard let since = job.pausePendingSince, s.gcodeState == .pause else { return nil }
+        let runout = s.stageReportsRunout
+            || (s.printError != job.staleError && s.printError?.isFilamentRunout == true)
+            || s.hms.contains { $0.isFilamentRunout && (!knownHMS.contains($0.id) || job.pendingRunout?.code == $0.id) }
+        let detail: String?
+        if runout {
+            job.pendingRunout = nil
+            detail = s.stageReportsRunout ? "Filament ran out." : "Load a replacement spool and resume when ready."
+        } else {
+            detail = pauseReason(s, newHMS: Set(s.hms.map(\.id)).subtracting(knownHMS))
+            let intentional = [5, 16, 30].contains(s.stage?.id ?? -1)
+            if detail == nil && !intentional && now.timeIntervalSince(since) < 2 { return nil }
+        }
+        job.pausePendingSince = nil
+        job.paused = true
+        job.runoutAnnounced = runout
+        return event(.paused, s, now, detail: detail, code: runout ? "runout" : nil)
     }
 
     /// Sends canceled or failed once the job's own error is known, or the wait is over.

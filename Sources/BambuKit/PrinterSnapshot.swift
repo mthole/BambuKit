@@ -13,8 +13,14 @@ public struct PrinterSnapshot: Codable, Sendable, Equatable {
     /// Partial plates no longer match the original slicer's usage estimate.
     public var skippedObjects: Bool?
 
+    /// Stage 6 confirms a runout even on reports that lack a fault code.
+    /// Ignore stale stage values while running or if the printer names a different fault.
+    var stageReportsRunout: Bool {
+        gcodeState == .pause && stage?.id == 6 && printError == nil
+    }
+
     public var reportedRunout: Bool {
-        printError?.isFilamentRunout == true || hms.contains(where: \.isFilamentRunout)
+        stageReportsRunout || printError?.isFilamentRunout == true || hms.contains(where: \.isFilamentRunout)
     }
     public var percent: Int?
     public var layer: Int?
