@@ -162,6 +162,15 @@ public struct EventEngine: Sendable {
     /// FAILED seen, outcome not yet sent: since when, and the snapshot.
     private var pendingFailure: (since: Date, snapshot: PrinterSnapshot)?
 
+    private struct RunoutNotice {
+        let entry: HMSEntry
+        let event: PrinterEvent
+
+        // A purge warning and a subsequent pause are two actionable stages.
+        // Only coalesce signals within the normal two-second settle window.
+        var purging: Bool { entry.code == 0x0003_0001 }
+    }
+
     /// What has been said about the current job.
     private struct Job {
         var taskID: String?
@@ -174,10 +183,11 @@ public struct EventEngine: Sendable {
         var firstLayerSent = false
         var noFilamentSince: Date?
         var noFilamentSent = false
-        var pendingRunout: PrinterEvent?
+        var pendingRunout: RunoutNotice?
         var pausePendingSince: Date?
         var paused = false
         var runoutAnnounced = false
+        var coverAlerts: [UInt32:Date] = [:]
     }
 
     public init() {}
@@ -236,6 +246,7 @@ public struct EventEngine: Sendable {
         if state == .running, job.paused, old.isPrinting, !differentJob {
             job.paused = false
             job.runoutAnnounced = false
+            job.coverAlerts.removeAll()
             events.append(event(.resumed, s, now))
         }
 
@@ -257,11 +268,23 @@ public struct EventEngine: Sendable {
         // New HMS warnings (ones that weren't showing before), once per code.
         var seen = Set<String>()
         for entry in s.hms where seen.insert(entry.id).inserted && !knownHMS.contains(entry.id) && !ignoredHMS.contains(entry.id) {
-            if state == .pause && job.runoutAnnounced && entry.isFilamentRunout { continue }
+            if state == .pause && job.runoutAnnounced {
+                if entry.isFilamentRunout { continue }
+                // Opening the HT is expected during a switch. Show the first lid
+                // warning, but ignore the same sensor bouncing during this pause.
+                if entry.isHTCoverOpen {
+                    if let last = job.coverAlerts[entry.attr], now.timeIntervalSince(last) < 60 { continue }
+                    job.coverAlerts[entry.attr] = now
+                }
+            }
             let warning = event(.hmsWarning, s, now, detail: entry.text ?? "HMS \(entry.id), \(entry.module)", code: entry.id)
             if entry.isFilamentRunout && s.isPrinting && state != .pause {
-                // The AMS can signal first. Coalesce this into the same pause alert.
-                if job.pendingRunout == nil { job.pendingRunout = warning }
+                // A replacement request, failed purge or automatic switch supersedes
+                // the earlier "please wait" notice. Keep the short settle time for it.
+                let notice = RunoutNotice(entry: entry, event: warning)
+                if job.pendingRunout == nil || (job.pendingRunout?.purging == true && !notice.purging) {
+                    job.pendingRunout = notice
+                }
             } else {
                 events.append(warning)
             }
@@ -300,9 +323,10 @@ public struct EventEngine: Sendable {
 
     /// A standalone warning still matters when automatic spool switching avoids a pause.
     private mutating func settleRunout(now: Date) -> PrinterEvent? {
-        guard let warning = job.pendingRunout, now.timeIntervalSince(warning.at) >= 2 else { return nil }
+        guard let notice = job.pendingRunout,
+              now.timeIntervalSince(notice.event.at) >= 2 else { return nil }
         job.pendingRunout = nil
-        return warning
+        return notice.event
     }
 
     /// The state transition and its reason can arrive in separate MQTT reports.
@@ -312,7 +336,7 @@ public struct EventEngine: Sendable {
         guard let since = job.pausePendingSince, s.gcodeState == .pause else { return nil }
         let runout = s.stageReportsRunout
             || (s.printError != job.staleError && s.printError?.isFilamentRunout == true)
-            || s.hms.contains { $0.isFilamentRunout && (!knownHMS.contains($0.id) || job.pendingRunout?.code == $0.id) }
+            || s.hms.contains { $0.isFilamentRunout && (!knownHMS.contains($0.id) || job.pendingRunout?.entry == $0) }
         let detail: String?
         if runout {
             job.pendingRunout = nil

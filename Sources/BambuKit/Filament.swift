@@ -44,6 +44,20 @@ public struct Filament: Codable, Equatable, Sendable {
         }
     }
 
+    /// A confirmed pause with a matching slicer extrusion estimate.
+    public struct Replacement: Codable, Equatable, Sendable {
+        public let bay: String
+        public let layer: Int
+        public let remaining: Double
+        public let applied: Bool
+        public init(bay: String, layer: Int, remaining: Double, applied: Bool) {
+            self.bay = bay
+            self.layer = layer
+            self.remaining = remaining
+            self.applied = applied
+        }
+    }
+    public var replacement: Replacement?
     public var revision = 0
     public var rolls: [String: Roll] = [:]
     public var stored: [Roll] = []
@@ -77,6 +91,9 @@ public struct Filament: Codable, Equatable, Sendable {
     public struct Edit: Codable, Sendable {
         public enum Action: String, Codable, Sendable { case save, replace, unload, load, deduct, drying, resume, reviewed, queueProfile, cancelProfile }
         public var runStart: Int?
+        /// When present, this is the layer at which the replacement's starting
+        /// weight was measured. Never infer a baseline from an arbitrary edit.
+        public var fromRunoutLayer: Int?
         public var revision: Int
         public var action: Action
         public var bay: String?

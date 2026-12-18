@@ -17,6 +17,39 @@ public enum ClawprintAPI {
         return d
     }
 
+    /// A single occurrence, not a permanent mute for a diagnostic code.
+    public struct PrinterAlert: Codable, Equatable, Sendable, Identifiable {
+        public enum Level: String, Codable, Sendable { case info, warning, error }
+        public let id: UUID
+        public let code: String
+        public let source: String
+        public let message: String
+        public let level: Level
+        public let since: Int
+        public var dismissed: Bool
+
+        public init(id: UUID = UUID(), code: String, source: String, message: String,
+                    level: Level, since: Int, dismissed: Bool = false) {
+            self.id = id
+            self.code = code
+            self.source = source
+            self.message = message
+            self.level = level
+            self.since = since
+            self.dismissed = dismissed
+        }
+    }
+
+    /// POST /v1/alerts. Acknowledgements only affect Clawprint.
+    public struct AlertChange: Codable, Sendable {
+        public let id: UUID
+        public let dismissed: Bool
+        public init(id: UUID, dismissed: Bool) {
+            self.id = id
+            self.dismissed = dismissed
+        }
+    }
+
     /// `GET /v1/state`.
     public struct Status: Codable, Sendable, Equatable {
         /// Nil until the first report since the service started.
@@ -35,6 +68,8 @@ public enum ClawprintAPI {
         /// Feature flags for self-hosted installations. Omitted by legacy servers.
         public var serverFeatures: [String]?
         public var printerName: String?
+        /// Nil on an older server. An empty array is clear only with a current report.
+        public var printerAlerts: [PrinterAlert]?
 
         /// Hide only the completed job. Events and reconciliation use the original snapshot.
         public var displayPrinter: PrinterSnapshot? {

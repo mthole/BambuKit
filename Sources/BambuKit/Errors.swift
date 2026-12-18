@@ -25,6 +25,9 @@ public struct HMSEntry: Codable, Sendable, Hashable, Identifiable {
         [0x0002_0001, 0x0002_0005, 0x0003_0001, 0x0003_0002].contains(code)
     }
 
+    /// Only the HT lid contact. Temperature, feeding and other faults are independent.
+    var isHTCoverOpen: Bool { attr & 0xFF00_FFFF == 0x1800_2400 && code == 0x0002_0009 }
+
     public var severity: Severity { Severity(rawValue: Int(code >> 16)) ?? .unknown }
 
     public var module: String {
