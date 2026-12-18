@@ -70,6 +70,10 @@ public enum ClawprintAPI {
         public var printerName: String?
         /// Nil on an older server. An empty array is clear only with a current report.
         public var printerAlerts: [PrinterAlert]?
+        /// The local server can read and save this phone's alert choices.
+        public var supportsAlertOptions: Bool?
+        /// Only true after a verified first-layer transition for this job.
+        public var firstLayerChecked: Bool?
 
         /// Hide only the completed job. Events and reconciliation use the original snapshot.
         public var displayPrinter: PrinterSnapshot? {

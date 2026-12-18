@@ -92,7 +92,7 @@ public struct PrinterEvent: Codable, Sendable, Equatable {
     public var title: String {
         switch kind {
         case .started: "Print started"
-        case .firstLayerDone: "First layer done"
+        case .firstLayerDone: "Check the first layer"
         case .paused: code == "runout" ? "Out of filament" : "Print paused"
         case .resumed: "Print resumed"
         case .filamentShortage: "Filament may run out"
@@ -115,7 +115,7 @@ public struct PrinterEvent: Codable, Sendable, Equatable {
         case .filamentShortage:
             return detail ?? "Check the remaining filament before continuing."
         case .firstLayerDone:
-            return "Check it's stuck down."
+            return "Take a look at the plate and check for lifting or gaps."
         case .paused:
             return [layers.map { $0 + "." }, detail ?? "No reason given (paused by hand or by the print file)."]
                 .compactMap { $0 }.joined(separator: " ")
@@ -149,7 +149,7 @@ public struct EventEngine: Sendable {
     public var offlineAfter: TimeInterval = 120
     /// How long the active extruder must read empty mid-print before the no-filament alert.
     public var noFilamentAfter: TimeInterval = 60
-    /// A gap in reports longer than this breaks a no-filament hold: no evidence it stayed empty.
+    /// A gap longer than this breaks the first-layer and no-filament observations.
     public var maxReportGap: TimeInterval = 15
     /// How long to wait after FAILED for the error that says whether it was a cancel.
     public var failureSettle: TimeInterval = 10
@@ -171,16 +171,57 @@ public struct EventEngine: Sendable {
         var purging: Bool { entry.code == 0x0003_0001 }
     }
 
+    /// A printer can announce layer 2 before the nozzle has finished layer 1.
+    /// Use fresh, active reports for the same job. Do not fire based on a clock tick.
+    private struct AdhesionCheck {
+        var sawOne = false
+        var total: Int?
+        var since: Date?
+        var sent = false
+
+        mutating func observe(_ s: PrinterSnapshot, now: Date, gap: TimeInterval, maxGap: TimeInterval) -> Bool {
+            guard !sent else { return false }
+            if gap < 0 || gap > maxGap || s.layer == 0 || !s.isPrinting || s.gcodeState == .prepare ||
+                (total != nil && s.totalLayers != nil && s.totalLayers != total) {
+                self = Self()
+            }
+            guard s.gcodeState == .running, s.stage?.id == 0, let layer = s.layer,
+                  !s.hms.contains(where: { $0.id == "0C00_0300_0003_000B" }),
+                  !s.isPrintingWithoutFilament, s.printError == nil,
+                  layer > 0, layer <= (s.totalLayers ?? Int.max)
+            else {
+                since = nil
+                return false
+            }
+            if layer == 1 {
+                sawOne = true
+                total = s.totalLayers ?? total
+                since = nil
+                return false
+            }
+            // Require an actual 1 → 2 transition. The old job's final layer,
+            // a missing layer, or a reconnect late in the print is not a check.
+            guard sawOne, layer <= 6 else {
+                self = Self()
+                return false
+            }
+            if since == nil && layer == 2 { since = now }
+            guard let since, now.timeIntervalSince(since) >= 15 else { return false }
+            sent = true
+            return true
+        }
+    }
+
+    /// This job passed the same check used for the notification.
+    public var firstLayerChecked: Bool { job.adhesion.sent }
+
     /// What has been said about the current job.
     private struct Job {
         var taskID: String?
         var jobName: String?
         /// The print error showing when the job started: left over from the last job.
         var staleError: PrintError?
-        /// Layer 0 or 1 seen in this job, so a layer count left from the last job can't pass
-        /// for the first layer being done.
-        var sawEarlyLayer = false
-        var firstLayerSent = false
+        var adhesion = AdhesionCheck()
         var noFilamentSince: Date?
         var noFilamentSent = false
         var pendingRunout: RunoutNotice?
@@ -203,8 +244,7 @@ public struct EventEngine: Sendable {
         guard let old = previous else {
             knownHMS = Set(s.hms.map(\.id))
             job = Job(taskID: s.taskID, jobName: s.jobName, staleError: s.isPrinting ? nil : s.printError)
-            job.firstLayerSent = s.gcodeState == .running && (s.layer ?? 0) >= 2
-            job.sawEarlyLayer = job.firstLayerSent
+            _ = job.adhesion.observe(s, now: now, gap: 0, maxGap: maxReportGap)
             job.paused = s.gcodeState == .pause
             job.runoutAnnounced = job.paused && s.reportedRunout
             if s.gcodeState == .failed { job.staleError = s.printError }
@@ -232,9 +272,7 @@ public struct EventEngine: Sendable {
             job.pendingRunout = nil
         }
 
-        if s.isPrinting, (s.layer ?? 0) <= 1 { job.sawEarlyLayer = true }
-        if state == .running, job.sawEarlyLayer, !job.firstLayerSent, (s.layer ?? 0) >= 2 {
-            job.firstLayerSent = true
+        if job.adhesion.observe(s, now: now, gap: gap, maxGap: maxReportGap) {
             events.append(event(.firstLayerDone, s, now))
         }
         if state == .pause, was != .pause || differentJob {

@@ -61,11 +61,15 @@ import Testing
         s.gcodeState = .running
         s.layer = 1
         #expect(engine.observe(s, at: at(300)).isEmpty) // PREPARE → RUNNING is not a second start
+        #expect(feed(&engine, s, from: 305, to: 395).isEmpty)
         s.layer = 2
-        let first = engine.observe(s, at: at(400))
+        #expect(feed(&engine, s, from: 400, to: 410).isEmpty)
+        let first = engine.observe(s, at: at(415))
         #expect(first.map(\.kind) == [.firstLayerDone])
-        #expect(first[0].jobName == "Planter")
-        #expect(first[0].actions == [.pause, .stop])
+        let check = try #require(first.first)
+        #expect(check.jobName == "Planter")
+        #expect(check.actions == [.pause, .stop])
+        #expect(engine.firstLayerChecked)
         s.layer = 3
         #expect(engine.observe(s, at: at(420)).isEmpty) // only once
         s.layer = 544
@@ -76,6 +80,85 @@ import Testing
         #expect(engine.observe(s, at: at(9001)).isEmpty)
         s.gcodeState = .idle
         #expect(engine.observe(s, at: at(9500)).isEmpty)
+    }
+
+
+    @Test(arguments:["missing", "zero", "old layer", "inspection", "pause", "offline", "new job", "different total", "reset", "transient", "finished"])
+    func noPrematureAdhesionAlert(_ path: String) throws {
+        var engine = EventEngine()
+        var s = try idle()
+        _ = engine.observe(s, at: at(0))
+        s.gcodeState = .running
+        s.stage = Stage(id: 0)
+        s.layer = path == "missing" ? nil : path == "zero" ? 0 : 1
+        _ = engine.observe(s, at: at(1))
+        var seen: [PrinterEvent] = []
+        s.layer = path == "old layer" ? 544 : 2
+        if path == "different total" { s.totalLayers = 1000 }
+        if path == "new job" { s.jobName = "Changed job" }
+        if path == "inspection" { s.stage = Stage(id: 10) }
+        seen += engine.observe(s, at: at(5))
+        if path == "offline" {
+            seen += engine.tick(now: at(45))
+            seen += engine.observe(s, at: at(50))
+            seen += feed(&engine,s,from:55,to:75)
+        } else {
+            if path == "pause" { s.gcodeState = .pause }
+            if path == "finished" { s.gcodeState = .finish }
+            if path == "transient" { s.layer = 1 }
+            if path == "reset" { s.layer = 0 }
+            seen += feed(&engine,s,from:10,to:30)
+        }
+        #expect(!seen.contains { $0.kind == .firstLayerDone })
+    }
+
+    @Test func inspectionMustEndAndPrintingSettleBeforeCheck() throws {
+        var engine = EventEngine()
+        var s = try base()
+        s.layer = 1
+        s.stage = Stage(id: 0)
+        _ = engine.observe(s, at: at(0))
+        s.layer = 2
+        s.stage = Stage(id: 10)
+        #expect(feed(&engine, s, from: 5, to: 25).isEmpty)
+        s.stage = Stage(id: 0)
+        #expect(feed(&engine,s,from:30,to:40).isEmpty)
+        let event = try #require(engine.observe(s, at: at(45)).first)
+        #expect(event.kind == .firstLayerDone)
+        #expect(event.title == "Check the first layer")
+        #expect(feed(&engine, s, from: 50, to: 65).isEmpty)
+    }
+
+    @Test func handlesFastLayersAndAFlappingCounterOnce() throws {
+        var engine = EventEngine()
+        var s = try idle()
+        _ = engine.observe(s, at: at(0))
+        s.stage = Stage(id: 0)
+        s.gcodeState = .running
+        var alerts: [Int] = []
+        for (i,layer) in [1,2,1,1,2,2,3,3,4,4,5,5,6].enumerated() {
+            s.layer = layer
+            if engine.observe(s, at: at(Double(i+1)*5)).contains(where: { $0.kind == .firstLayerDone }) {
+                alerts.append(i)
+            }
+        }
+        #expect(alerts == [7])
+    }
+
+
+    @Test func confirmedLayerOnANewJobAfterAnEarlierNotification() throws {
+        var engine = EventEngine()
+        var s = try base()
+        s.stage = Stage(id: 0)
+        for name in ["A","B"] {
+            s.jobName = name
+            s.layer = 1
+            let t = name == "A" ? 0.0 : 600.0
+            _ = engine.observe(s, at: at(t))
+            s.layer = 2
+            #expect(engine.observe(s, at: at(t+5)).isEmpty)
+            #expect(engine.observe(s, at: at(t+20)).map(\.kind) == [.firstLayerDone])
+        }
     }
 
     @Test func pausedWithTheReason() throws {
@@ -240,8 +323,9 @@ import Testing
         b.layer = 1
         #expect(engine.observe(b, at: at(600)).map(\.kind) == [.started])
         b.layer = 2
-        #expect(engine.observe(b, at: at(601)).map(\.kind) == [.firstLayerDone])
-        #expect(feed(&engine, b, from: 605, to: 670).map(\.kind) == [.printingWithoutFilament])
+        #expect(engine.observe(b, at: at(601)).isEmpty)
+        #expect(engine.observe(b, at: at(616)).isEmpty) // empty nozzle, no adhesion prompt
+        #expect(feed(&engine, b, from: 620, to: 670).map(\.kind) == [.printingWithoutFilament])
     }
 
     @Test func aLayerLeftFromTheLastJobIsNotTheFirstLayer() throws {
@@ -258,7 +342,8 @@ import Testing
         s.layer = 1
         #expect(engine.observe(s, at: at(30)).isEmpty)
         s.layer = 2
-        #expect(engine.observe(s, at: at(40)).map(\.kind) == [.firstLayerDone])
+        #expect(engine.observe(s, at: at(40)).isEmpty)
+        #expect(engine.observe(s, at: at(55)).map(\.kind) == [.firstLayerDone])
     }
 
     @Test func aCancelCodeLeftFromTheLastJobIsNotACancel() throws {
