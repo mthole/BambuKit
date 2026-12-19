@@ -52,6 +52,82 @@ struct PrinterFormatTests {
         #expect(missing.extruders.isEmpty && missing.chamber == nil)
     }
 
+    @Test func idleProUsesItsModelAndRemoteDryingFlag() throws {
+        // Two idle H2C units, with different switch inputs and no active preset.
+        let p = try snapshot(["fun2":"00000020","ams":["ams":[
+            ["id":"0","info":"11001E03","dry_time":0,"dry_sf_reason":[],
+             "dry_setting":["dry_temperature":-1,"dry_duration":-1]],
+            ["id":"1","info":"10002e03","dry_time":"0","dry_sf_reason":[],
+             "dry_setting":["dry_temperature":"-1","dry_duration":"-1"]],
+            ["id":"128","info":"11002E04","dry_time":0]
+        ]]])
+        #expect(p.ams.map(\.supportsDrying) == [true,true,true])
+        #expect(p.ams.allSatisfy { $0.drying == nil })
+        let decoded = try JSONDecoder().decode(PrinterSnapshot.self, from: JSONEncoder().encode(p))
+        #expect(decoded.ams == p.ams)
+    }
+
+    @Test func idleDryerRequiresAnUnambiguousAvailablePro() throws {
+        let pro: [String: Any] = ["id":0,"info":"11001E03","dry_time":0,"dry_sf_reason":[],
+                                 "dry_setting":["dry_duration":-1,"dry_temperature":-1]]
+        func canDry(_ patch: [String: Any], flags: Any? = "20") throws -> Bool {
+            let unit = pro.merging(patch) { _, new in new }
+            var fields: [String: Any] = ["ams":["ams":[unit]]]
+            fields["fun2"] = flags
+            return try snapshot(fields).ams.first?.supportsDrying == true
+        }
+        #expect(try canDry([:], flags:"100000000000000000020"))
+        for flag: Any? in [nil,"00","10",32,"nothex20","-20"] {
+            #expect(try !canDry([:], flags:flag))
+        }
+        for value: Any in ["11001E01","11001E02","11001E04","11001E05","11001E00",
+                           "11001E13","11001E23","11001E33","11001E43","11001E53",
+                           "11001E63","11001E73","xyz01E03","3","000000003",3,NSNull()] {
+            #expect(try !canDry(["info":value]))
+        }
+        #expect(try !canDry(["id":4]))
+        #expect(try !canDry(["dry_time":-1]))
+        #expect(try !canDry(["dry_time":NSNull()]))
+        #expect(try !canDry(["dry_sf_reason":[1]]))
+        #expect(try !canDry(["dry_sf_reason":NSNull()]))
+        #expect(try !canDry(["dry_setting":NSNull()]))
+        #expect(try !canDry(["dry_setting":["dry_duration":0,"dry_temperature":0]]))
+        for info in ["11001E01", "11001E02"] {
+            #expect(try !canDry(["info":info,"dry_setting":["dry_duration":4,"dry_temperature":45]]))
+        }
+    }
+
+    @Test func contradictoryReportsCannotEnableIdleHeating() throws {
+        func supported(_ fields: [String:Any], flags: String = "20") throws -> Bool {
+            let p = try snapshot(["fun2":flags,"ams":["ams":[fields]]])
+            return p.ams.first?.supportsDrying == true
+        }
+        for id in [0,128] {
+            let unit: [String:Any] = ["id":id, "dry_setting":["dry_temperature":45,"dry_duration":4]]
+            #expect(try supported(unit))
+            #expect(try !supported(unit, flags:"00"))
+            for bad: [String:Any] in [["dry_time":-1],["dry_time":"bad"],["dry_time":65535],
+                                       ["dry_sf_reason":[6]],["dry_sf_reason":"0"],["info":"11001E01"],
+                                       ["info":id == 128 ? "11001E54" : "11001E53"]] {
+                #expect(try !supported(unit.merging(bad) { _, v in v }))
+            }
+            // Even if the printer no longer accepts new starts, keep Stop.
+            let active: [String:Any] = ["id":id, "dry_time":5, "dry_sf_reason":[6]]
+            #expect(try supported(active, flags:"00"))
+        }
+    }
+
+    @Test func idleDetectionResetsAfterHardwareChanges() throws {
+        var state = PrinterState()
+        try state.apply(data: Data(#"{"print":{"command":"push_status","msg":0,"fun2":"20","ams":{"ams":[{"id":0,"info":"11001E03","dry_setting":{"dry_temperature":-1,"dry_duration":-1},"dry_time":0,"dry_sf_reason":[]}]}}}"#.utf8))
+        #expect(state.snapshot.ams.first?.supportsDrying == true)
+        try state.apply(data: Data(#"{"print":{"command":"push_status","msg":1,"ams":{"ams":[{"id":0,"info":"11001E23","dry_setting":{"dry_temperature":45,"dry_duration":4},"dry_time":210,"dry_sf_reason":[6]}]}}}"#.utf8))
+        #expect(state.snapshot.ams.first?.drying?.minutesLeft == 210)
+        try state.apply(data: Data(#"{"print":{"command":"push_status","msg":1,"ams":{"ams":[{"id":0,"info":"11001E02","dry_time":0}]}}}"#.utf8))
+        #expect(state.snapshot.ams.first?.supportsDrying == false)
+        #expect(state.snapshot.ams.first?.drying == nil)
+    }
+
     @Test func reportDeterminesDryerSupport() throws {
         let p = try snapshot(["ams":["ams":[
             ["id":"0","humidity":"0","humidity_raw":"255","temp":"0.0","dry_time":0],

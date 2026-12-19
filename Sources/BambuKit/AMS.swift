@@ -62,9 +62,40 @@ public struct Tray: Codable, Sendable, Equatable, Identifiable {
 }
 
 extension AMSUnit {
+    // Bambu Studio reads bit 5 of fun2 for remote drying. This hex field
+    // can grow beyond a machine word. Omission is common on older printers.
+    static func remoteDrying(_ flags: JSONValue?) -> Bool? {
+        guard let flags else { return nil }
+        guard case .string(let hex) = flags, hex.utf8.count >= 2,
+              hex.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let low = UInt8(hex.suffix(2), radix: 16) else { return false }
+        return low & 0x20 != 0
+    }
+
+    // DevFilaSystem::ParseAmsInfo uses bits 0–3 for the model (3 is
+    // AMS 2 Pro) and 4–7 for its dryer state. A fresh idle H2C has no
+    // previous preset. Never infer a heater from -1, a tray count or RH.
+    private static func idleDryer(_ unit: JSONValue, ht: Bool, remote: Bool?, hasPreset: Bool) -> Bool {
+        guard remote != false else { return false }
+        if let time = unit["dry_time"], time.int != 0 { return false }
+        if let reasons = unit["dry_sf_reason"], reasons.array?.isEmpty != true { return false }
+
+        // Retain legacy HT addresses and valid presets only where there
+        // is no explicit conflicting model, state or firmware restriction.
+        guard let info = unit["info"] else { return ht || hasPreset }
+        guard case .string(let word) = info, word.utf8.count == 8,
+              word.allSatisfy({ $0.isASCII && $0.isHexDigit }),
+              let packed = info.hex, packed & 0xff == (ht ? 0x04 : 0x03)
+        else { return false }
+        if ht || hasPreset { return true }
+        return remote == true && unit["dry_time"]?.int == 0 && unit["dry_sf_reason"]?.array?.isEmpty == true
+            && unit["dry_setting"]?["dry_temperature"]?.int == -1
+            && unit["dry_setting"]?["dry_duration"]?.int == -1
+    }
+
     /// `existBits` is the parent `ams.tray_exist_bits`: bit `id * 4 + tray` for AMS 2 Pro units,
     /// bit `16 + (id - 128)` for AMS HT (the fixture's "100ff": eight Pro trays and the HT).
-    init?(json: JSONValue, existBits: UInt64?) {
+    init?(json: JSONValue, existBits: UInt64?, remoteDrying: Bool?) {
         guard let id = json["id"]?.int else { return nil }
         self.id = id
         humidityIndex = json["humidity"]?.int.flatMap { (1...5).contains($0) ? $0 : nil }
@@ -76,7 +107,9 @@ extension AMSUnit {
         let preset = json["dry_setting"]?["dry_temperature"]?.int.flatMap { range.contains($0) ? $0 : nil }
         let hours = json["dry_setting"]?["dry_duration"]?.int.flatMap { (1...24).contains($0) ? $0 : nil }
         let minutes = json["dry_time"]?.int.flatMap { (1...1440).contains($0) ? $0 : nil }
-        supportsDrying = ht || ((0...3).contains(id) && (minutes != nil || (preset != nil && hours != nil)))
+        // An ongoing cycle must still be visible and stoppable.
+        supportsDrying = (ht || (0...3).contains(id)) && (minutes != nil ||
+            Self.idleDryer(json, ht: ht, remote: remoteDrying, hasPreset: preset != nil && hours != nil))
         if let minutes, supportsDrying == true {
             drying = Drying(minutesLeft: minutes, temperature: preset, hours: hours)
         }

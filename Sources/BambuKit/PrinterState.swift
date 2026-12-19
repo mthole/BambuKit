@@ -138,8 +138,9 @@ extension PrinterSnapshot {
         }
 
         let existBits = p["ams"]?["tray_exist_bits"]?.hex
+        let remoteDrying = AMSUnit.remoteDrying(p["fun2"])
         ams = (p["ams"]?["ams"]?.array ?? [])
-            .compactMap { AMSUnit(json: $0, existBits: existBits) }
+            .compactMap { AMSUnit(json: $0, existBits: existBits, remoteDrying: remoteDrying) }
             .sorted { $0.id < $1.id }
 
         // X1, P1 and A1 reports use one decimal nozzle reading and a global

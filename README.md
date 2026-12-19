@@ -11,11 +11,15 @@ Version 0.2 added `resumed` and `filamentShortage` event kinds. Update exhaustiv
 
 The event rules recognize a stage-only runout. Detection while purging and a later pause for a refill can produce separate alerts. Keep calling `tick(now:)` periodically to resolve incomplete reports when no new message arrives.
 
+### Idle AMS 2 Pro dryers
+
+An H2C can report `-1` for both saved settings on a dryer that has no active cycle. Version 0.5.1 checks the [AMS model and status](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceCore/DevFilaSystem.cpp#L1333-L1340), the [remote drying flag](https://github.com/bambulab/BambuStudio/blob/master/src/slic3r/GUI/DeviceManager.cpp#L4553-L4565), the timer and the reported restrictions. An idle Pro can have `supportsDrying == true` and `drying == nil`. Keep the start decision separate. Recheck the latest report, approved materials, user preferences and active errors before starting a cycle.
+
 ## Try it offline
 
 Run `swift test` with Swift 6.3 on macOS or Linux. The synthetic fixtures contain
 no credentials, print files or real device IDs. To add the library to SwiftPM, use
-`.package(url: "https://github.com/mthole/BambuKit.git", from: "0.5.0")`.
+`.package(url: "https://github.com/mthole/BambuKit.git", from: "0.5.1")`.
 
 ```swift
 import BambuKit
