@@ -65,4 +65,34 @@ struct PrinterFormatTests {
         let again = try JSONDecoder().decode(PrinterSnapshot.self, from: JSONEncoder().encode(p))
         #expect(again.ams.map(\.supportsDrying) == p.ams.map(\.supportsDrying))
     }
+    @Test func onlyFreshOptionalFieldsSurviveWholeFlatReport() throws {
+        var state = PrinterState()
+        let fresh = #"{"print":{"command":"push_status","gcode_state":"IDLE","mc_percent":0,"bed_temper":24,"nozzle_temper":25}}"#
+        let loaded = fresh.replacingOccurrences(of: #""mc_percent":0"#, with: #""task_id":"22","mc_percent":0,"ams":{"ams":[{"id":0,"tray":[]}]},"lights_report":[{"node":"chamber_light","mode":"off"}]"#)
+        try state.apply(data: Data(loaded.utf8))
+        let delta = #"{"print":{"command":"push_status","nozzle_temper":26}}"#
+        try state.apply(data: Data(delta.utf8))
+        #expect(state.snapshot.chamberLightOn == false)
+        #expect(state.snapshot.ams.count == 1 && state.snapshot.taskID == "22")
+        try state.apply(data: Data(fresh.utf8))
+        #expect(state.snapshot.chamberLightOn == nil)
+        #expect(state.snapshot.ams.isEmpty && state.snapshot.taskID == nil)
+    }
+
+    @Test func placeholderSettingsAreNotDryers() throws {
+        for bogus in [-1,0,65535] {
+            let p = try snapshot(["ams":["ams":[["id":"0","dry_time":bogus,
+                "dry_setting":["dry_temperature":bogus,"dry_duration":bogus]]]]])
+            #expect(p.ams.first?.supportsDrying == false && p.ams.first?.drying == nil)
+        }
+    }
+
+    @Test func discardImpossibleFlatTemperatures() throws {
+        let p = try snapshot(["gcode_state":"RUNNING", "nozzle_temper":201, "nozzle_target_temper":"1e20",
+                              "bed_temper":60, "bed_target_temper":-500, "chamber_temper":32, "chamber_target_temper":1e20])
+        #expect(p.activeExtruder?.temperature?.target == 0)
+        #expect(p.bed?.target == 0 && p.chamber?.target == 0)
+        let missing = try snapshot(["gcode_state":"RUNNING", "nozzle_temper":1e20, "bed_temper":"1e20"])
+        #expect(missing.bed == nil && missing.activeExtruder == nil)
+    }
 }

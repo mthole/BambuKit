@@ -20,6 +20,18 @@ public struct PrinterState: Sendable {
         case other
     }
 
+    /// Some single-nozzle firmware omits the msg marker. Only an unmarked
+    /// status with a complete set of core readings may replace the baseline.
+    /// A marked delta must always merge, even when it contains all four keys.
+    public static func isFullReport(_ body: JSONValue) -> Bool {
+        if let marker = body["msg"] { return marker.int == 0 }
+        guard body["gcode_state"]?.string?.isEmpty == false,
+              let nozzle = body["nozzle_temper"]?.double, (-40...600).contains(nozzle),
+              let bed = body["bed_temper"]?.double, (-40...200).contains(bed),
+              let progress = body["mc_percent"]?.int, (0...100).contains(progress) else { return false }
+        return true
+    }
+
     @discardableResult
     public mutating func apply(_ message: JSONValue) -> Message {
         for key in ["print", "system", "info", "pushing"] {
@@ -27,7 +39,7 @@ public struct PrinterState: Sendable {
             let command = body["command"]?.string ?? ""
             if key == "print", command == "push_status" {
                 // msg 0 is a whole report and replaces the state; msg 1 is a change to merge.
-                raw = body["msg"]?.int == 0 ? body : raw.merging(body)
+                raw = Self.isFullReport(body) ? body : raw.merging(body)
                 reportCount += 1
                 return .status
             }
@@ -91,17 +103,21 @@ extension PrinterSnapshot {
             return HMSEntry(attr: attr, code: code)
         }
 
+        func target(_ key: String, max: Double) -> Double {
+            guard let t = p[key]?.double, (0...max).contains(t) else { return 0 }
+            return t
+        }
         let device = p["device"]
         if let packed = device?["bed"]?["info"]?["temp"]?.int ?? device?["bed_temp"]?.int {
             bed = Temperature(packed: packed)
-        } else if let current = p["bed_temper"]?.double {
-            bed = Temperature(current: current, target: p["bed_target_temper"]?.double ?? 0)
+        } else if let current = p["bed_temper"]?.double, (-40...200).contains(current) {
+            bed = Temperature(current: current, target: target("bed_target_temper", max: 200))
         }
         if let packed = device?["ctc"]?["info"]?["temp"]?.int {
             chamber = Temperature(packed: packed)
         } else if let current = p["chamber_temper"]?.double, (0...150).contains(current), current > 0 {
             // Some open-frame machines send a placeholder zero even without a sensor.
-            chamber = Temperature(current: current, target: p["chamber_target_temper"]?.double ?? 0)
+            chamber = Temperature(current: current, target: target("chamber_target_temper", max: 150))
         }
 
         extruders = (device?["extruder"]?["info"]?.array ?? []).compactMap { e in
@@ -130,7 +146,7 @@ extension PrinterSnapshot {
         // tray number. Never manufacture a second nozzle or a runout sensor.
         if device?["extruder"] == nil, p["gcode_state"]?.string?.isEmpty == false,
            let current = p["nozzle_temper"]?.double, (-40...600).contains(current) {
-            let temperature = Temperature(current: current, target: p["nozzle_target_temper"]?.double ?? 0)
+            let temperature = Temperature(current: current, target: target("nozzle_target_temper", max: 600))
             extruders = [Extruder(id: 0, temperature: temperature, hasFilament: nil, source: nil)]
         }
         if extruders.count == 1 {

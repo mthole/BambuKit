@@ -70,16 +70,15 @@ extension AMSUnit {
         humidityIndex = json["humidity"]?.int.flatMap { (1...5).contains($0) ? $0 : nil }
         humidityPercent = json["humidity_raw"]?.int.flatMap { (1...100).contains($0) ? $0 : nil }
         temperature = json["temp"]?.double.flatMap { $0 > 0 && $0 <= 150 ? $0 : nil }
-        // A zero dry_time alone is a common placeholder on non-heated units.
-        supportsDrying = (128...135).contains(id) || (json["dry_time"]?.int ?? 0) > 0 ||
-            (json["dry_setting"]?["dry_temperature"]?.int != nil &&
-             json["dry_setting"]?["dry_duration"]?.int != nil)
-        if let minutes = json["dry_time"]?.int, minutes > 0 {
-            drying = Drying(
-                minutesLeft: minutes,
-                temperature: json["dry_setting"]?["dry_temperature"]?.int,
-                hours: json["dry_setting"]?["dry_duration"]?.int
-            )
+        // Some non-heated units send empty presets and sentinel values.
+        let ht = (128...135).contains(id)
+        let range = (ht ? Kind.ht : .pro).dryingTemperatures
+        let preset = json["dry_setting"]?["dry_temperature"]?.int.flatMap { range.contains($0) ? $0 : nil }
+        let hours = json["dry_setting"]?["dry_duration"]?.int.flatMap { (1...24).contains($0) ? $0 : nil }
+        let minutes = json["dry_time"]?.int.flatMap { (1...1440).contains($0) ? $0 : nil }
+        supportsDrying = ht || ((0...3).contains(id) && (minutes != nil || (preset != nil && hours != nil)))
+        if let minutes, supportsDrying == true {
+            drying = Drying(minutesLeft: minutes, temperature: preset, hours: hours)
         }
         trays = (json["tray"]?.array ?? []).compactMap(Tray.init(json:)).sorted { $0.id < $1.id }
         if let bits = existBits {
