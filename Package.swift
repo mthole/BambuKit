@@ -2,7 +2,7 @@
 
 import PackageDescription
 
-// BambuKit: the H2C's MQTT reports and commands, shared by the iOS app and the Linux service.
+// BambuKit: Bambu Lab MQTT reports and commands, shared by the iOS app and the Linux service.
 // Foundation only, so it builds on both.
 let package = Package(
     name: "BambuKit",

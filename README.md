@@ -1,6 +1,8 @@
 # BambuKit
 
-A Swift 6 package for local Bambu Lab H2C printer reports, events and commands.
+A Swift 6 package for local Bambu Lab printer reports, events and commands.
+
+This branch reads single-nozzle temperature fields and packed H-series reports. It checks the current AMS trays before mapping a global tray number. Missing filament sensors stay unknown. A humidity level from 1 to 5 stays separate from measured relative humidity. The H2C has been used on hardware. Other report formats are covered by synthetic examples and need firmware testing.
 Used by [Clawprint Server](https://github.com/mthole/clawprint-server). Independent community software, unaffiliated with Bambu Lab.
 
 Version 0.2 adds `resumed` and `filamentShortage` event kinds. Update exhaustive switches before upgrading. A confirmed AMS runout includes a reason on the pause event. The application can issue a separate shortage event after comparing a matched slice against the reported capacity and the inventory. Missing capacities stay unknown.

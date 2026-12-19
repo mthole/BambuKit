@@ -9,6 +9,8 @@ public struct AMSUnit: Codable, Sendable, Equatable, Identifiable {
     public var humidityPercent: Int?
     public var temperature: Double?
     public var drying: Drying?
+    /// Nil for older serialized snapshots. Ordinary AMS and AMS Lite units have no dryer.
+    public var supportsDrying: Bool?
     public var trays: [Tray]
 
     public var kind: Kind { id >= 128 ? .ht : .pro }
@@ -65,9 +67,13 @@ extension AMSUnit {
     init?(json: JSONValue, existBits: UInt64?) {
         guard let id = json["id"]?.int else { return nil }
         self.id = id
-        humidityIndex = json["humidity"]?.int
-        humidityPercent = json["humidity_raw"]?.int
-        temperature = json["temp"]?.double
+        humidityIndex = json["humidity"]?.int.flatMap { (1...5).contains($0) ? $0 : nil }
+        humidityPercent = json["humidity_raw"]?.int.flatMap { (1...100).contains($0) ? $0 : nil }
+        temperature = json["temp"]?.double.flatMap { $0 > 0 && $0 <= 150 ? $0 : nil }
+        // A zero dry_time alone is a common placeholder on non-heated units.
+        supportsDrying = (128...135).contains(id) || (json["dry_time"]?.int ?? 0) > 0 ||
+            (json["dry_setting"]?["dry_temperature"]?.int != nil &&
+             json["dry_setting"]?["dry_duration"]?.int != nil)
         if let minutes = json["dry_time"]?.int, minutes > 0 {
             drying = Drying(
                 minutesLeft: minutes,

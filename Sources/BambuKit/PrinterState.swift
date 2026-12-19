@@ -99,6 +99,9 @@ extension PrinterSnapshot {
         }
         if let packed = device?["ctc"]?["info"]?["temp"]?.int {
             chamber = Temperature(packed: packed)
+        } else if let current = p["chamber_temper"]?.double, (0...150).contains(current), current > 0 {
+            // Some open-frame machines send a placeholder zero even without a sensor.
+            chamber = Temperature(current: current, target: p["chamber_target_temper"]?.double ?? 0)
         }
 
         extruders = (device?["extruder"]?["info"]?.array ?? []).compactMap { e in
@@ -122,6 +125,25 @@ extension PrinterSnapshot {
         ams = (p["ams"]?["ams"]?.array ?? [])
             .compactMap { AMSUnit(json: $0, existBits: existBits) }
             .sorted { $0.id < $1.id }
+
+        // X1, P1 and A1 reports use one decimal nozzle reading and a global
+        // tray number. Never manufacture a second nozzle or a runout sensor.
+        if device?["extruder"] == nil, p["gcode_state"]?.string?.isEmpty == false,
+           let current = p["nozzle_temper"]?.double, (-40...600).contains(current) {
+            let temperature = Temperature(current: current, target: p["nozzle_target_temper"]?.double ?? 0)
+            extruders = [Extruder(id: 0, temperature: temperature, hasFilament: nil, source: nil)]
+        }
+        if extruders.count == 1 {
+            let only = extruders[0]
+            if device?["extruder"]?["state"] == nil { activeExtruderID = only.id }
+            if device?["extruder"]?["info"]?.array?.first?["snow"] == nil,
+               let n = p["ams"]?["tray_now"]?.int, (0..<16).contains(n),
+               ams.first(where: { $0.id == n / 4 })?.trays.contains(where: {
+                   $0.id == n % 4 && !$0.isEmpty
+               }) == true {
+                extruders[0].source = TraySlot(ams: n / 4, tray: n % 4)
+            }
+        }
 
         chamberLightOn = p["lights_report"]?.array?
             .first { $0["node"]?.string == "chamber_light" }?["mode"]?.string
