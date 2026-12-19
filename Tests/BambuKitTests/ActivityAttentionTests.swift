@@ -82,6 +82,28 @@ struct ActivityAttentionTests {
         }
     }
 
+    @Test func retainedRefillErrorDoesNotHideDelayedCancellation() throws {
+        var engine = EventEngine()
+        var p = printing
+        p.gcodeState = .pause
+        p.printError = .init(code: 0x1800_8011)
+        _ = engine.observe(p, at: now)
+        p.gcodeState = .running
+        _ = engine.observe(p, at: now + 5)
+        p.gcodeState = .failed
+        #expect(engine.observe(p, at: now + 8).isEmpty)
+        var noReason = engine
+        p.printError = .init(code: 0x0500_400E)
+        let outcome = engine.observe(p, at: now + 9)
+        #expect(outcome.map(\.kind) == [.canceled])
+        let timeout = try #require(noReason.tick(now: now + 21).first)
+        #expect(timeout.kind == .failed && timeout.detail == nil)
+        p.printError = .init(code: 0x1800_8011)
+        p.activityHints = noReason.activityHints
+        let final = State(p, now: now + 21, event: timeout)
+        #expect(final.phase == .failed && final.note == nil)
+    }
+
     @Test func anotherPauseDoesNotReviveTheOldSlot() {
         var engine = EventEngine()
         var p = printing
@@ -133,7 +155,13 @@ struct ActivityAttentionTests {
         let resumed = State(p, now: now + 2, previous: paused)
         #expect(resumed.percent == start.percent && resumed.layer == start.layer && resumed.attention == nil)
         #expect(State(p, now: now + 3, previous: resumed).percent == start.percent)
-        #expect(State(p, now: now + 3, previous: .init(phase: .preparing, percent: 100)).percent == 0)
+        let preparing = State(phase: .preparing, percent: 100, layer: 96)
+        #expect(State(p, now: now + 3, previous: preparing).percent == 0)
+        p.percent = nil
+        let missing = State(p, now: now + 4, previous: preparing)
+        #expect(missing.percent == 0 && missing.layer == 0)
+        p.percent = 1
+        #expect(State(p, now: now + 5, previous: missing).percent == 1)
     }
 
     @Test func reportPriorityAndRoutineMessages() {

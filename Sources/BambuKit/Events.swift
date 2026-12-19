@@ -415,7 +415,10 @@ public struct EventEngine: Sendable {
     /// Sends canceled or failed once the job's own error is known, or the wait is over.
     private mutating func settleFailure(now: Date) -> [PrinterEvent] {
         guard let (since, s) = pendingFailure else { return [] }
-        let error = s.printError == job.staleError ? nil : s.printError
+        // A retained refill code isn't the cause of a later failure. Give
+        // the printer time to report its actual error (or a cancellation).
+        let retained = s.printError == job.staleError || s.printError == job.clearedRunoutError
+        let error = retained ? nil : s.printError
         if error == nil, now.timeIntervalSince(since) < failureSettle { return [] }
         pendingFailure = nil
         if error?.isCancel == true { return [event(.canceled, s, now)] }
