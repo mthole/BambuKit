@@ -28,12 +28,10 @@ extension PrintActivityAttributes.ContentState {
         let hints = s.activityHints
         let error = s.printError.flatMap { $0.isCancel || $0 == hints?.staleError ? nil : $0 }
         let issues = s.hms.filter {
-            $0.severity != .info && !EventEngine.defaultIgnoredHMS.contains($0.id)
+            $0.severity != .info && !$0.diagnosticOnly(in: s) && !EventEngine.defaultIgnoredHMS.contains($0.id)
                 && hints?.clearedRunouts.contains($0.id) != true
                 && !($0.isFilamentRunout && $0.code == 0x0003_0002) // automatic switch succeeded
-        }.sorted {
-            $0.severity == $1.severity ? $0.id < $1.id : $0.severity > $1.severity
-        }
+        }.sorted(by: HMSEntry.precedes)
 
         if phase == .failed {
             if event?.kind == .canceled || (event == nil && s.printError?.isCancel == true

@@ -25,12 +25,8 @@ public enum AlertTopic: String, CaseIterable, Codable, Sendable, Hashable {
     }
 
     private static func runout(_ key: String?) -> Bool {
-        guard let key, key.utf8.count == 19 else { return false }
-        let parts = key.split(separator: "_")
-        guard parts.count == 4, parts.allSatisfy({ $0.utf8.count == 4 }),
-              let attr = UInt32(parts[0] + parts[1], radix: 16),
-              let code = UInt32(parts[2] + parts[3], radix: 16) else { return false }
-        return HMSEntry(attr: attr, code: code).isFilamentRunout
+        guard let key else { return false }
+        return HMSEntry(id: key)?.isFilamentRunout == true
     }
 }
 

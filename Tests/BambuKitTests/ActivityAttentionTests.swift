@@ -164,6 +164,53 @@ struct ActivityAttentionTests {
         #expect(State(p, now: now + 5, previous: missing).percent == 1)
     }
 
+    @Test func backgroundReportsAreStillInspectableAndReappearOnFault() throws {
+        let codes = ["0500_0600_0002_0006","0500_0600_0002_0005","0500_0200_0003_000A"]
+        var p = printing
+        var engine = EventEngine()
+        _ = engine.observe(p, at: now)
+        p.hms = codes.compactMap { HMSEntry(id: $0) }
+        #expect(p.hms.map(\.id) == codes)
+        #expect(HMSEntry(id: "0500_0600_0002_+005") == nil)
+        #expect(engine.observe(p, at: now + 1).isEmpty)
+        let healthy = State(p, now: now + 1)
+        #expect(healthy.attention == nil && healthy.endsAt != nil)
+        for state: GcodeState in [.running, .finish, .idle, .prepare, .slicing] {
+            p.gcodeState = state
+            #expect(p.hms.allSatisfy { $0.diagnosticOnly(in: p) })
+        }
+        for state: GcodeState in [.pause, .failed, .other("future")] {
+            p.gcodeState = state
+            #expect(!p.hms.contains { $0.diagnosticOnly(in: p) })
+        }
+        p.gcodeState = .pause
+        let paused = State(p, now: now + 2, previous: healthy)
+        #expect(paused.phase == .paused && paused.attention == .error)
+        p.gcodeState = .running
+        p.printError = .init(code: 0x0300_800C)
+        #expect(!p.hms.contains { $0.diagnosticOnly(in: p) })
+        #expect(State(p, now: now + 3).note == "Multiple motion steps lost detected.")
+        p.printError = nil
+        #expect(State(p, now: now + 4, previous: paused).attention == nil)
+        let unknown = HMSEntry(attr: 0x0500_0600, code: 0x0002_FF01)
+        p.hms.append(unknown)
+        let warning = try #require(engine.observe(p, at: now + 5).first)
+        #expect(warning.kind == .hmsWarning && warning.code == unknown.id)
+        #expect(State(p, now: now + 5).attention == .error)
+    }
+
+    @Test func knownInstructionsWinOnlyAtEqualSeverity() {
+        var p = printing
+        p.gcodeState = .pause
+        let unlabeled = HMSEntry(attr: 0x0500_0600, code: 0x0002_0005)
+        let mapping = HMSEntry(attr: 0x0700_7000, code: 0x0002_0008)
+        let fatal = HMSEntry(attr: 0x1234_1234, code: 0x0001_9999)
+        p.hms = [unlabeled, mapping]
+        #expect(State(p, now: now).note?.contains("AMS mapping") == true)
+        p.hms.append(fatal)
+        #expect(State(p, now: now).note?.contains(fatal.id) == true)
+    }
+
     @Test func reportPriorityAndRoutineMessages() {
         var p = printing
         p.hms = [

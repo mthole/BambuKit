@@ -326,6 +326,7 @@ public struct EventEngine: Sendable {
         // New HMS warnings (ones that weren't showing before), once per code.
         var seen = Set<String>()
         for entry in s.hms where seen.insert(entry.id).inserted && !knownHMS.contains(entry.id) && !ignoredHMS.contains(entry.id) {
+            guard !entry.diagnosticOnly(in: s) else { continue }
             if state == .pause && job.runoutAnnounced {
                 if entry.isFilamentRunout { continue }
                 // Opening the HT is expected during a switch. Show the first lid
@@ -443,7 +444,7 @@ public struct EventEngine: Sendable {
         }
         // Only a warning that appeared with the pause; an old one (no microSD card) isn't why.
         if let hms = s.hms.filter({ newHMS.contains($0.id) && !ignoredHMS.contains($0.id) })
-            .max(by: { $0.severity < $1.severity }), let text = hms.text {
+            .min(by: HMSEntry.precedes), let text = hms.text {
             return text
         }
         return nil

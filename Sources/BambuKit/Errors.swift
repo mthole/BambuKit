@@ -10,12 +10,46 @@ public struct HMSEntry: Codable, Sendable, Hashable, Identifiable {
         self.code = code
     }
 
+    public init?(id: String) {
+        guard id.utf8.count == 19 else { return nil }
+        let parts = id.split(separator: "_")
+        guard parts.count == 4, parts.allSatisfy({ $0.utf8.count == 4 && $0.allSatisfy(\.isHexDigit) }),
+              let attr = UInt32(parts[0] + parts[1], radix: 16),
+              let code = UInt32(parts[2] + parts[3], radix: 16) else { return nil }
+        self.init(attr: attr, code: code)
+    }
+
     /// "0700_2500_0002_0001", the form Bambu's wiki and the printer's screen use.
     public var id: String {
         let s = String(format: "%08X%08X", attr, code)
         return stride(from: 0, to: 16, by: 4).map { i in
             String(s[s.index(s.startIndex, offsetBy: i)..<s.index(s.startIndex, offsetBy: i + 4)])
         }.joined(separator: "_")
+    }
+
+    /// These exact entries can remain latched across a successful H2C
+    /// print. Both Studio and the HMS catalog publish empty descriptions.
+    /// Keep them available for diagnosis. A pause, failure, print error,
+    /// unknown state or future catalog description restores normal handling.
+    public func diagnosticOnly(in printer: PrinterSnapshot) -> Bool {
+        guard printer.printError == nil, text == nil else { return false }
+        switch printer.gcodeState {
+        case .pause, .failed, .other: return false
+        case .running, .idle, .prepare, .slicing, .finish: break
+        }
+        switch (attr, code) {
+        case (0x0500_0600, 0x0002_0005), (0x0500_0600, 0x0002_0006),
+             (0x0500_0200, 0x0003_000A): return true
+        default: return false
+        }
+    }
+
+    /// Use the true HMS severity before grouping levels for UI. Prefer
+    /// instructions at the same severity, then use a stable tiebreaker.
+    public static func precedes(_ lhs: Self, _ rhs: Self) -> Bool {
+        if lhs.severity != rhs.severity { return lhs.severity > rhs.severity }
+        if (lhs.text == nil) != (rhs.text == nil) { return lhs.text != nil }
+        return lhs.id < rhs.id
     }
 
     /// Slot runout only. Other AMS notices (including dryer power) share the same code.
