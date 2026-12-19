@@ -218,7 +218,7 @@ public struct EventEngine: Sendable {
 
     /// Carries the same debouncing and job boundaries to late joiners and the phone.
     public var activityHints: PrintActivityHints {
-        PrintActivityHints(staleError: job.staleError, emptyFeedConfirmed: job.noFilamentSent,
+        PrintActivityHints(staleError: job.clearedRunoutError ?? job.staleError, emptyFeedConfirmed: job.noFilamentSent,
                            pausedForRunout: job.runoutAnnounced, clearedRunouts: job.clearedRunouts)
     }
 
@@ -236,6 +236,7 @@ public struct EventEngine: Sendable {
         var paused = false
         var runoutAnnounced = false
         var clearedRunouts: Set<String> = []
+        var clearedRunoutError: PrintError?
         var coverAlerts: [UInt32:Date] = [:]
     }
 
@@ -251,11 +252,11 @@ public struct EventEngine: Sendable {
         // already true when the service came up.
         guard let old = previous else {
             knownHMS = Set(s.hms.map(\.id))
-            job = Job(taskID: s.taskID, jobName: s.jobName, staleError: s.isPrinting ? nil : s.printError)
+            job = Job(taskID: s.taskID, jobName: s.jobName)
             _ = job.adhesion.observe(s, now: now, gap: 0, maxGap: maxReportGap)
             job.paused = s.gcodeState == .pause
-            job.runoutAnnounced = job.paused && s.reportedRunout
-            if s.gcodeState == .failed { job.staleError = s.printError }
+            job.runoutAnnounced = job.paused && (s.stageReportsRunout || s.printError?.isFilamentRunout == true
+                || s.hms.contains { $0.isFilamentRunout && $0.code != 0x0003_0002 })
             return []
         }
 
@@ -268,7 +269,10 @@ public struct EventEngine: Sendable {
             || (s.jobName != nil && job.jobName != nil && s.jobName != job.jobName)
         if s.isPrinting, !old.isPrinting || differentJob {
             pendingFailure = nil
-            job = Job(taskID: s.taskID, jobName: s.jobName, staleError: s.printError ?? old.printError)
+            // Only a fault actually present on both sides of the job boundary
+            // is inherited. A new error in the first PREPARE report is actionable.
+            job = Job(taskID: s.taskID, jobName: s.jobName,
+                      staleError: s.printError == old.printError ? s.printError : nil)
             events.append(event(.started, s, now))
         }
         if s.isPrinting {
@@ -289,12 +293,13 @@ public struct EventEngine: Sendable {
             job.pausePendingSince = nil
         }
         if let pause = settlePause(s, now:now) { events.append(pause) }
-        // Some firmware retains an empty-slot warning briefly after Resume. It
-        // belongs to the pause, until it clears or the printer stops again.
+        // Some firmware retains the old slot warning briefly after Resume.
+        // An unrelated second pause must not bring it back.
         if state == .running, old.gcodeState == .pause, !differentJob {
-            job.clearedRunouts = Set(old.hms.filter(\.isFilamentRunout).map(\.id))
+            job.clearedRunouts.formUnion(old.hms.filter(\.isFilamentRunout).map(\.id))
+            if old.printError?.isFilamentRunout == true { job.clearedRunoutError = old.printError }
         }
-        if state == .pause { job.clearedRunouts.removeAll() }
+        if s.printError != job.clearedRunoutError || (state == .pause && s.stage?.id == 6) { job.clearedRunoutError = nil }
         if !job.clearedRunouts.isEmpty { job.clearedRunouts.formIntersection(s.hms.map(\.id)) }
         if state == .running, job.paused, old.isPrinting, !differentJob {
             job.paused = false
@@ -388,8 +393,10 @@ public struct EventEngine: Sendable {
     private mutating func settlePause(_ s: PrinterSnapshot, now: Date) -> PrinterEvent? {
         guard let since = job.pausePendingSince, s.gcodeState == .pause else { return nil }
         let runout = s.stageReportsRunout
-            || (s.printError != job.staleError && s.printError?.isFilamentRunout == true)
-            || s.hms.contains { $0.isFilamentRunout && (!knownHMS.contains($0.id) || job.pendingRunout?.entry == $0) }
+            || (s.printError != job.staleError && s.printError?.isFilamentRunout == true
+                && (s.printError != job.clearedRunoutError || s.stage?.id == 6))
+            || s.hms.contains { $0.isFilamentRunout && $0.code != 0x0003_0002
+                && (!knownHMS.contains($0.id) || job.pendingRunout?.entry == $0) }
         let detail: String?
         if runout {
             job.pendingRunout = nil
@@ -422,7 +429,8 @@ public struct EventEngine: Sendable {
     }
 
     private func pauseReason(_ s: PrinterSnapshot, newHMS: Set<String>) -> String? {
-        if let error = s.printError, error != job.staleError, let text = error.text { return text }
+        if let error = s.printError, error != job.staleError, error != job.clearedRunoutError,
+           let text = error.text { return text }
         if let stage = s.stage {
             if stage.name.hasPrefix("Paused: ") {
                 return String(stage.name.dropFirst("Paused: ".count)).capitalizingFirst + "."

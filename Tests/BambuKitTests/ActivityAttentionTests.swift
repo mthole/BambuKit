@@ -48,6 +48,94 @@ struct ActivityAttentionTests {
         #expect(State(p, now: now + 37).attention == .purging)
     }
 
+    @Test func initialFaultIsNotStaleAndOldErrorsDoNotExplainANewFailure() throws {
+        var p = printing
+        var observer = EventEngine()
+        p.gcodeState = .idle
+        _ = observer.observe(p, at: now)
+        p.gcodeState = .prepare
+        p.printError = .init(code: 0x0300_800C)
+        _ = observer.observe(p, at: now + 1)
+        p.activityHints = observer.activityHints
+        #expect(State(p, now: now + 1).attention == .error)
+        for code: UInt32 in [0x0300_800C, 0x0300_400C] {
+            var engine = EventEngine()
+            var a = printing
+            a.gcodeState = .failed
+            a.printError = .init(code: code)
+            _ = engine.observe(a, at: now)
+            a.activityHints = engine.activityHints
+            #expect(State(a, now: now).phase == (code == 0x0300_400C ? .canceled : .failed))
+            a.taskID = "53"
+            a.gcodeState = .running
+            _ = engine.observe(a, at: now + 10)
+            a.activityHints = engine.activityHints
+            #expect(State(a, now: now + 10).attention == nil)
+            a.gcodeState = .failed
+            _ = engine.observe(a, at: now + 12)
+            let failure = try #require(engine.tick(now: now + 25).first)
+            #expect(failure.kind == .failed && failure.detail == nil)
+            a.activityHints = engine.activityHints
+            for frame in [State(a, now: now + 25), State(a, now: now + 25, event: failure)] {
+                #expect(frame.phase == .failed && frame.note == nil)
+            }
+        }
+    }
+
+    @Test func anotherPauseDoesNotReviveTheOldSlot() {
+        var engine = EventEngine()
+        var p = printing
+        p.gcodeState = .pause
+        p.hms = [.init(attr: purge.attr, code: 0x0002_0001)]
+        p.printError = .init(code: 0x1800_8011)
+        _ = engine.observe(p, at: now)
+        p.gcodeState = .running
+        _ = engine.observe(p, at: now + 5)
+        p.activityHints = engine.activityHints
+        #expect(State(p, now: now + 5).attention == nil)
+        p.printError = nil
+        p.gcodeState = .pause
+        p.stage = .init(id: 35)
+        _ = engine.observe(p, at: now + 10)
+        p.activityHints = engine.activityHints
+        #expect(State(p, now: now + 10).note?.contains("Nozzle clog") == true)
+        p.stage = .init(id: 16)
+        _ = engine.observe(p, at: now + 11)
+        p.activityHints = engine.activityHints
+        #expect(State(p, now: now + 11).attention == nil)
+        p.stage = .init(id: 6)
+        #expect(State(p, now: now + 12).attention == .runout)
+    }
+
+    @Test func aSuccessfulAutoSwitchDoesNotExplainAManualPause() {
+        var engine = EventEngine()
+        var p = printing
+        p.gcodeState = .pause
+        p.stage = .init(id: 16)
+        p.hms = [.init(attr: purge.attr, code: 0x0003_0002)]
+        _ = engine.observe(p, at: now)
+        p.activityHints = engine.activityHints
+        let card = State(p, now: now)
+        #expect(card.attention == nil && card.note == nil)
+    }
+
+    @Test func pauseAndResumeCannotZeroKnownCounters() {
+        var p = printing
+        let start = State(p, now: now)
+        p.gcodeState = .pause
+        p.percent = 0
+        p.layer = 0
+        p.stage = .init(id: 6)
+        let paused = State(p, now: now + 1, previous: start)
+        #expect(paused.percent == start.percent && paused.layer == start.layer && paused.attention == .runout)
+        p.gcodeState = .running
+        p.stage = nil
+        let resumed = State(p, now: now + 2, previous: paused)
+        #expect(resumed.percent == start.percent && resumed.layer == start.layer && resumed.attention == nil)
+        #expect(State(p, now: now + 3, previous: resumed).percent == start.percent)
+        #expect(State(p, now: now + 3, previous: .init(phase: .preparing, percent: 100)).percent == 0)
+    }
+
     @Test func reportPriorityAndRoutineMessages() {
         var p = printing
         p.hms = [

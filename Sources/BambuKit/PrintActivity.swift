@@ -61,8 +61,17 @@ public struct PrintActivityAttributes: Codable, Hashable, Sendable {
                 endsAt: phase == .printing ? s.remainingMinutes.map { now.addingTimeInterval(Double($0) * 60) } : nil,
                 note: note
             )
-            if s.percent == nil, let previous { percent = previous.percent }
             applyAttention(s, previous: previous, event: event)
+            // The caller supplies a previous frame only for the same print.
+            // Pausing and resuming can reset the counters for several reports.
+            // Never carry stale preparation counters into the first real layer.
+            guard let previous else { return }
+            if s.percent == nil { percent = previous.percent }
+            if previous.phase != .preparing, phase != .preparing {
+                percent = max(percent, previous.percent)
+                if let prior = previous.layer, (layer ?? 0) < prior { layer = prior }
+                if totalLayers == nil { totalLayers = previous.totalLayers }
+            }
         }
     }
 }

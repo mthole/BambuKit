@@ -36,7 +36,8 @@ extension PrintActivityAttributes.ContentState {
         }
 
         if phase == .failed {
-            if event?.kind == .canceled || (s.printError?.isCancel == true && event?.kind != .failed) {
+            if event?.kind == .canceled || (event == nil && s.printError?.isCancel == true
+                                            && s.printError != hints?.staleError) {
                 phase = .canceled
                 note = nil
             } else {
@@ -54,6 +55,10 @@ extension PrintActivityAttributes.ContentState {
             indicate(.error, Self.message(fatal))
         } else if let error, !error.isFilamentRunout {
             indicate(.error, Self.message(error))
+        } else if phase == .paused, let stage = s.stage, stage.id != 6, stage.name.hasPrefix("Paused: "),
+                  error?.isFilamentRunout != true, event?.code != "runout" {
+            let reason = stage.name.dropFirst("Paused: ".count)
+            indicate(.error, "\(reason.prefix(1).uppercased())\(reason.dropFirst()). Check the printer.")
         } else if let jam = issues.first(where: { $0.isFilamentRunout && $0.code == 0x0002_0005 }) {
             indicate(.feed, "\(Self.source(jam)) couldn’t purge. Check the toolhead for stuck filament.")
         } else if error?.isFilamentRunout == true || s.stageReportsRunout || event?.code == "runout"
@@ -63,9 +68,6 @@ extension PrintActivityAttributes.ContentState {
                 ?? (error.map { $0.code >> 24 == 0x18 } == true ? " in AMS HT" : "")
             let action = phase == .paused ? " and resume when ready." : "."
             indicate(.runout, "Load a new spool\(source)\(action)")
-        } else if phase == .paused, let stage = s.stage, stage.name.hasPrefix("Paused: ") {
-            let reason = stage.name.dropFirst("Paused: ".count)
-            indicate(.error, "\(reason.prefix(1).uppercased())\(reason.dropFirst()). Check the printer.")
         } else if let fault = issues.first, fault.severity >= .serious {
             indicate(.error, Self.message(fault))
         } else if let runout, runout.code == 0x0003_0001 {
