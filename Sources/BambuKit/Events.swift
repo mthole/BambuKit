@@ -142,7 +142,8 @@ public struct PrinterEvent: Codable, Sendable, Equatable {
 /// Rules follow `automation.3d_printer_notifications` in Home Assistant, which they replace.
 public struct EventEngine: Sendable {
     /// HMS codes never worth an alert: routine notices the printer raises itself.
-    public var ignoredHMS: Set<String> = [
+    public var ignoredHMS = EventEngine.defaultIgnoredHMS
+    public static let defaultIgnoredHMS: Set<String> = [
         "0700_2500_0002_0001", // AMS A uses printer power for drying (the power adapter isn't fitted)
         "0C00_0300_0003_000B", // Inspecting the first layer: please wait a moment
     ]
@@ -215,6 +216,12 @@ public struct EventEngine: Sendable {
     /// This job passed the same check used for the notification.
     public var firstLayerChecked: Bool { job.adhesion.sent }
 
+    /// Carries the same debouncing and job boundaries to late joiners and the phone.
+    public var activityHints: PrintActivityHints {
+        PrintActivityHints(staleError: job.staleError, emptyFeedConfirmed: job.noFilamentSent,
+                           pausedForRunout: job.runoutAnnounced, clearedRunouts: job.clearedRunouts)
+    }
+
     /// What has been said about the current job.
     private struct Job {
         var taskID: String?
@@ -228,6 +235,7 @@ public struct EventEngine: Sendable {
         var pausePendingSince: Date?
         var paused = false
         var runoutAnnounced = false
+        var clearedRunouts: Set<String> = []
         var coverAlerts: [UInt32:Date] = [:]
     }
 
@@ -281,6 +289,13 @@ public struct EventEngine: Sendable {
             job.pausePendingSince = nil
         }
         if let pause = settlePause(s, now:now) { events.append(pause) }
+        // Some firmware retains an empty-slot warning briefly after Resume. It
+        // belongs to the pause, until it clears or the printer stops again.
+        if state == .running, old.gcodeState == .pause, !differentJob {
+            job.clearedRunouts = Set(old.hms.filter(\.isFilamentRunout).map(\.id))
+        }
+        if state == .pause { job.clearedRunouts.removeAll() }
+        if !job.clearedRunouts.isEmpty { job.clearedRunouts.formIntersection(s.hms.map(\.id)) }
         if state == .running, job.paused, old.isPrinting, !differentJob {
             job.paused = false
             job.runoutAnnounced = false

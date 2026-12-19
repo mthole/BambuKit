@@ -13,6 +13,10 @@ public struct PrinterSnapshot: Codable, Sendable, Equatable {
     /// Partial plates no longer match the original slicer's usage estimate.
     public var skippedObjects: Bool?
 
+    /// Optional context from the report observer. A raw MQTT snapshot alone can't
+    /// distinguish a transient empty sensor or a previous job's retained error.
+    public var activityHints: PrintActivityHints?
+
     /// Stage 6 confirms a runout even on reports that lack a fault code.
     /// Ignore stale stage values while running or if the printer names a different fault.
     var stageReportsRunout: Bool {

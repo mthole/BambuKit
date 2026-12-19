@@ -24,23 +24,28 @@ public struct PrintActivityAttributes: Codable, Hashable, Sendable {
         public var endsAt: Date?
         /// A short line under the progress: why it paused, what failed.
         public var note: String?
+        /// Independent of the phase. A printer can still be moving when it needs help.
+        /// Older phones can read the same payload using just the phase and note.
+        public var attention: Attention?
 
         public enum Phase: String, Codable, Hashable, Sendable {
             case preparing, printing, paused, finished, failed, canceled
         }
 
         public init(phase: Phase, percent: Int, layer: Int? = nil, totalLayers: Int? = nil,
-                    endsAt: Date? = nil, note: String? = nil) {
+                    endsAt: Date? = nil, note: String? = nil, attention: Attention? = nil) {
             self.phase = phase
             self.percent = percent
             self.layer = layer
             self.totalLayers = totalLayers
             self.endsAt = endsAt
             self.note = note
+            self.attention = attention
         }
 
         /// The content for a snapshot taken at `now`.
-        public init(_ s: PrinterSnapshot, now: Date, note: String? = nil) {
+        public init(_ s: PrinterSnapshot, now: Date, note: String? = nil,
+                    previous: Self? = nil, event: PrinterEvent? = nil) {
             let phase: Phase = switch s.gcodeState {
             case .prepare, .slicing: .preparing
             case .pause: .paused
@@ -56,6 +61,8 @@ public struct PrintActivityAttributes: Codable, Hashable, Sendable {
                 endsAt: phase == .printing ? s.remainingMinutes.map { now.addingTimeInterval(Double($0) * 60) } : nil,
                 note: note
             )
+            if s.percent == nil, let previous { percent = previous.percent }
+            applyAttention(s, previous: previous, event: event)
         }
     }
 }

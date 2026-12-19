@@ -1,0 +1,125 @@
+import Foundation
+import Testing
+@testable import BambuKit
+
+struct ActivityAttentionTests {
+    typealias State = PrintActivityAttributes.ContentState
+    let now = Date(timeIntervalSince1970: 1_780_000_000)
+    let purge = HMSEntry(attr: 0x1800_2000, code: 0x0003_0001)
+    var printing: PrinterSnapshot {
+        var p = PrinterSnapshot(report: ["task_id":"52", "gcode_state":"RUNNING"])
+        p.layer = 45
+        p.percent = 18
+        p.remainingMinutes = 83
+        return p
+    }
+
+    @Test func purgeThenPauseThenClearEvenWithRetainedHMS() throws {
+        var p = printing
+        var engine = EventEngine()
+        _ = engine.observe(p, at: now)
+        p.hms = [purge]
+        _ = engine.observe(p, at: now + 1)
+        let early = try #require(engine.tick(now: now + 4).first)
+        let a = State(p, now: now + 4, event: early)
+        #expect(a.phase == .printing && a.attention == .purging)
+        #expect(a.endsAt == nil && a.note?.contains("AMS HT A Slot 1") == true)
+        #expect(State(p, now: now + 24, previous: a) == a)
+        p.gcodeState = .pause
+        p.printError = PrintError(code: 0x1800_8011)
+        p.hms = [HMSEntry(attr: purge.attr, code: 0x0002_0001)]
+        let paused = try #require(engine.observe(p, at: now + 27).first)
+        p.activityHints = engine.activityHints
+        let b = State(p, now: now + 27, previous: a, event: paused)
+        #expect(b.phase == .paused && b.attention == .runout)
+        #expect(b.note == "Load a new spool in AMS HT A Slot 1 and resume when ready.")
+        #expect(State(p, now: now + 28) == b)
+        p.gcodeState = .running
+        p.printError = nil
+        _ = engine.observe(p, at: now + 35)
+        p.activityHints = engine.activityHints
+        let c = State(p, now: now + 35, previous: b)
+        #expect(c.note == nil && c.attention == nil && c.endsAt != nil)
+        p.hms = []
+        _ = engine.observe(p, at: now + 36)
+        p.hms = [purge]
+        _ = engine.observe(p, at: now + 37)
+        p.activityHints = engine.activityHints
+        #expect(State(p, now: now + 37).attention == .purging)
+    }
+
+    @Test func reportPriorityAndRoutineMessages() {
+        var p = printing
+        p.hms = [
+            .init(attr: purge.attr, code: 0x0003_0002), // switched
+            .init(attr: 0x0700_2500, code: 0x0002_0001), // drying power
+            .init(attr: 0x0C00_0300, code: 0x0003_000B), // inspecting first layer
+            .init(attr: 0x0500_0000, code: 0x0004_0001)  // informational
+        ]
+        #expect(State(p, now: now).attention == nil)
+        p.hms.append(.init(attr: 0x1234_1234, code: 0x0003_5678))
+        #expect(State(p, now: now).attention == .warning)
+        #expect(State(p, now: now).note?.contains("1234_1234_0003_5678") == true)
+        p.hms.append(.init(attr: 0x0700_7000, code: 0x0002_0008))
+        let serious = State(p, now: now)
+        #expect(serious.attention == .error && serious.note?.contains("AMS mapping") == true)
+        p.hms.reverse()
+        #expect(State(p, now: now) == serious)
+        p.printError = .init(code: 0xDEAD_BEEF)
+        #expect(State(p, now: now).note?.contains("DEAD_BEEF") == true)
+        p.hms.append(.init(attr: 0x1234_1234, code: 0x0001_9999))
+        #expect(State(p, now: now).note?.contains("0001_9999") == true)
+    }
+
+    @Test func pausedAndTerminalReports() {
+        var p = printing
+        p.gcodeState = .pause
+        p.stage = .init(id: 6)
+        #expect(State(p, now: now).attention == .runout)
+        p.stage = .init(id: 35)
+        #expect(State(p, now: now).note?.contains("Nozzle clog") == true)
+        p.stage = .init(id: 16)
+        #expect(State(p, now: now).attention == nil)
+        p.hms = [.init(attr: purge.attr, code: 0x0002_0005)]
+        #expect(State(p, now: now).attention == .feed)
+        p.gcodeState = .failed
+        p.printError = .init(code: 0x0300_800C)
+        let failed = State(p, now: now)
+        #expect(failed.phase == .failed && failed.note == "Multiple motion steps lost detected.")
+        p.printError = .init(code: 0x0500_400E)
+        let canceled = State(p, now: now)
+        #expect(canceled.phase == .canceled && canceled.note == nil)
+        p.gcodeState = .finish
+        let success = State(p, now: now, previous: failed)
+        #expect(success.phase == .finished && success.attention == nil && success.note == nil)
+    }
+
+    @Test func aLateJoinerWaitsForTheEmptySensorToSettle() {
+        var p = printing
+        p.extruders = [.init(id: 0, hasFilament: false)]
+        p.activeExtruderID = 0
+        var engine = EventEngine()
+        for second in [0, 1, 11, 21, 31, 41, 51, 61] {
+            _ = engine.observe(p, at: now + Double(second))
+            p.activityHints = engine.activityHints
+            let frame = State(p, now: now + Double(second))
+            #expect(frame.attention == (second == 61 ? .feed : nil))
+        }
+        p.stage = .init(id: 4)
+        #expect(State(p, now: now + 62).attention == nil)
+        p.stage = nil
+        p.extruders[0].hasFilament = true
+        #expect(State(p, now: now + 63).attention == nil)
+    }
+
+    @Test func oldAndFutureWireFormatsRemainReadable() throws {
+        let old = try JSONDecoder().decode(State.self, from: Data(#"{"phase":"printing","percent":11}"#.utf8))
+        #expect(old.attention == nil)
+        let future = try JSONDecoder().decode(State.self, from: Data(#"{"phase":"printing","percent":11,"attention":"new"}"#.utf8))
+        #expect(future.attention == .warning)
+        var p = printing
+        p.hms = [purge]
+        let state = State(p, now: now)
+        #expect(try JSONDecoder().decode(State.self, from: JSONEncoder().encode(state)) == state)
+    }
+}
